@@ -1,8 +1,9 @@
-**IndexPier** · 한국어 · English in README.md
+**IndexPier** · <a href="./README.md">English</a> · 한국어
 
 IndexPier는 프로그램 안에서 실행하는 로컬 전문 검색엔진입니다. 문서에서 뽑은
-검색어를 압축해 SQLite에 저장합니다. 검색할 때는 메모리에 올린 역색인에서
-관련 문서를 찾습니다. 검색에 외부 API나 AI 모델을 사용하지 않습니다.
+단어를 압축해 SQLite에 저장합니다. 문서를 수정할 때는 역색인 전체를
+메모리에 올립니다. 읽기 전용 파일은 검색어에 필요한 목록만 불러옵니다.
+검색에 외부 API나 AI 모델을 사용하지 않습니다.
 
 현재 비공개 알파 버전입니다. 패키지 저장소에 배포하지 않았으며 공개용
 라이선스는 아직 결정하지 않았습니다.
@@ -24,12 +25,21 @@ indexpier index "$work/notes" --db "$work/db"
 indexpier search "복제 지연" --db "$work/db"
 printf 'redis\n서울\n' | indexpier search --stdin --db "$work/db"
 indexpier status --db "$work/db" --json
+indexpier freeze "$work/notes-v1.sqlite" --db "$work/db"
+indexpier search "복제 지연" --snapshot "$work/notes-v1.sqlite" --json
+indexpier status --snapshot "$work/notes-v1.sqlite"
 ```
 
 원본을 수정한 다음 같은 경로로 `indexpier index`를 실행하면 파일을 다시
 읽고 추가·수정·삭제된 문단을 한 번에 반영합니다. 자동으로 변경을 감지하지
 않습니다. `--db`를 생략하면 현재 위치의 `.indexpier`를 사용합니다. 원본 폴더가
 다르면 별도의 색인 폴더를 지정하세요.
+
+`freeze`는 색인, 원본 폴더 경로, 줄 범위와 미리보기를 새 파일 하나에 저장합니다.
+이 파일만 있어도 `search`와 `status`를 실행할 수 있습니다. 편집할 색인 폴더에는
+`--db`를, 읽기 전용 파일에는 `--snapshot`을 지정하세요. 원본을 고치거나 옮겨도
+기존 파일에는 이전 경로와 미리보기가 남습니다. 변경 사항을 반영하려면 `index`를
+다시 실행하고 새 이름으로 내보내세요.
 
 **Python에서 사용하기**
 
@@ -71,7 +81,8 @@ with TemporaryDirectory() as folder, Index(folder) as index:
 전체를 메모리에 올립니다. 같은 문서를 여러 프로세스에서 검색한다면
 `freeze()`로 읽기 전용 파일을 한 번 만들 수 있습니다. `Snapshot`은
 검색어에 필요한 문서 목록만 읽습니다. 같은 버전의 문서 번호, 순위와
-점수는 동일합니다. 이 기능은 Python에서 사용할 수 있습니다.
+점수는 동일합니다. Python API로 만든 파일에는 문서 경로가 없습니다.
+경로와 미리보기가 필요하면 터미널에서 `indexpier freeze`를 사용하세요.
 
 ```python
 from pathlib import Path
@@ -99,6 +110,20 @@ with TemporaryDirectory() as folder:
   SQLite 페이지와 임시 공간에도 메모리를 씁니다. 검색이 끝나면 오래전에
   사용한 단어부터 비웁니다. 0으로 설정하면 검색할 때마다 문서 목록을 비웁니다.
   압축 전 개별 배열의 크기는 256MiB 이하여야 합니다.
+
+**메모리 사용량과 검색 시간**
+
+Apple M4 한 대에서 합성 문서 100만 개를 Python API로 검색했습니다.
+측정 버전은 `aa2c849`입니다. 768건 검색 직후 프로세스 전체의 메모리 사용량(RSS)
+중앙값은 편집용 491.6MB, 읽기 전용 76.4MB였습니다. 색인을 여는 시간을 제외한
+검색 시간은 각각 30.2ms와 36.0ms였습니다. 모든 문서에 들어 있는 단어로 세 번 더
+검색하니 읽기 전용은 144.6MB까지 늘었습니다. 내보내는 프로세스의 최고 RSS는
+측정 프로그램을 포함해 603.0MB였습니다.
+
+검색은 방식별로 프로세스를 새로 띄워 세 번씩 측정했고 내보내기는 한 번 측정했습니다.
+터미널에서 만드는 파일에는 경로와 미리보기가 추가됩니다. 연속 검색 결과, 다른 문서
+모음, Lucene·Tantivy·SQLite FTS5와의 비교는
+<a href="https://github.com/IndexPier/indexpier-bench/blob/abc65890e7000cbeb6e4c028392e81d745d3fc20/results/standalone/README.ko.md">측정 기록과 재현 방법</a>에서 확인하세요.
 
 **파일 검색 범위**
 

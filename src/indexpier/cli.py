@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from ._files import lookup, reader, status, sync
+from ._files import export, lookup, reader, status, sync
 
 
 def _display(text):
@@ -33,18 +33,26 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="indexpier", description=__doc__)
     parser.add_argument("--version", action="version", version="%(prog)s " + version("indexpier"))
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--db", type=Path, default=Path(".indexpier"),
+    common.add_argument("--db", type=Path,
                         help="index directory (default .indexpier in the current directory)")
     common.add_argument("--json", action="store_true", help="write machine-readable JSON")
     commands = parser.add_subparsers(dest="command", required=True)
     build = commands.add_parser("index", parents=[common], help="create or refresh a folder index")
     build.add_argument("folder", type=Path)
-    commands.add_parser("status", parents=[common], help="show the source and snapshot size")
+    freeze = commands.add_parser("freeze", parents=[common], help="export a read-only folder index")
+    freeze.add_argument("destination", type=Path, help="a new SQLite file, including paths and previews")
+    info = commands.add_parser("status", parents=[common], help="show the source and snapshot size")
     search = commands.add_parser("search", parents=[common], help="return matching file and line ranges")
+    for command in (info, search):
+        command.add_argument("--snapshot", type=Path, help="open a file from 'indexpier freeze'")
     search.add_argument("query", nargs="?")
     search.add_argument("--stdin", action="store_true", help="read one query per line and return JSON lines")
     search.add_argument("-k", "--limit", type=int, default=7, help="maximum results per query")
     args = parser.parse_args(argv)
+    snapshot = getattr(args, "snapshot", None)
+    if args.db is not None and snapshot is not None:
+        parser.error("choose either --db or --snapshot")
+    database = args.db or Path(".indexpier")
     if args.command == "search":
         if (args.query is None) == (not args.stdin):
             parser.error("supply either QUERY or --stdin")
@@ -52,10 +60,12 @@ def main(argv=None):
             parser.error("--limit must be positive")
     try:
         if args.command == "index":
-            _print(sync(args.folder, args.db), args.json)
+            _print(sync(args.folder, database), args.json)
             return 0
-        with reader(args.db) as idx:
-            if args.command == "status":
+        with reader(database, snapshot=snapshot) as idx:
+            if args.command == "freeze":
+                _print(export(idx, args.destination), args.json)
+            elif args.command == "status":
                 _print(status(idx), args.json)
             elif args.stdin:
                 for line in sys.stdin:

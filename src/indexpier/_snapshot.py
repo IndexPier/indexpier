@@ -41,7 +41,7 @@ def _unpack(blob):
     raise ValueError("invalid snapshot array")
 
 
-def freeze(index, target):
+def freeze(index, target, *, before_commit=None):
     """Publish one complete file. Never replace a path or follow a final symlink."""
     index._maintenance_db()
     dest = Path(target).absolute()
@@ -69,6 +69,8 @@ def freeze(index, target):
             lengths = _native.snapshot(index._index, put, put_block)
             db.execute("INSERT INTO meta VALUES (?,?,?,?)",
                        (FORMAT, index.analyzer.name, len(index), _pack(lengths)))
+            if before_commit is not None:
+                before_commit(db)
         os.link(temp, dest)
 
 

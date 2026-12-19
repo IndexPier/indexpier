@@ -1,8 +1,9 @@
-**IndexPier** · English · 한국어는 README.ko.md
+**IndexPier** · English · <a href="./README.ko.md">한국어</a>
 
 Search local text in a Python program or a terminal. IndexPier is an embedded
-full-text engine. It stores compressed terms in SQLite and keeps an inverted
-index in RAM. Searches run locally. They do not call a language model.
+full-text engine. It stores compressed terms in SQLite. You can edit an index
+in memory or search a read-only copy that loads terms on demand. Search runs
+locally without a language model.
 
 This is a private alpha. The examples install from a checkout. No registry
 release or open-source license is in place.
@@ -24,12 +25,21 @@ indexpier index "$work/notes" --db "$work/db"
 indexpier search "redis" --db "$work/db"
 printf 'replicas\n서울\n' | indexpier search --stdin --db "$work/db"
 indexpier status --db "$work/db" --json
+indexpier freeze "$work/notes-v1.sqlite" --db "$work/db"
+indexpier search "redis" --snapshot "$work/notes-v1.sqlite" --json
+indexpier status --snapshot "$work/notes-v1.sqlite"
 ```
 
-Run `indexpier index` again with the same two paths to refresh a snapshot.
+Run `indexpier index` again with the same two paths to refresh the editable index.
 It reads the files and updates changed, new and removed passages in one
 transaction. It does not watch the folder. A missing `--db` selects
 `.indexpier` in the current directory. A database belongs to one source root.
+
+`freeze` writes a new file with the search index, original folder path, line
+ranges and previews. You can run `search` or `status` on this file alone.
+Use `--snapshot` with a file or `--db` with a directory. The snapshot keeps
+the old paths and previews after you edit or move the source files. Run
+`index` again and export to a new name when you want an updated copy.
 
 **Search from Python**
 
@@ -76,7 +86,8 @@ with TemporaryDirectory() as folder, Index(folder) as index:
 Use `Index` for edits. Each open handle keeps the full inverted index in RAM.
 If a service has many readers, call `freeze()` once. Each `Snapshot` loads
 only the posting lists needed by the query. It returns the same ordered IDs
-and scores for that version. This option is available in Python.
+and scores for that version. Python exports do not include a file catalog.
+For file paths and previews, use the CLI to create the snapshot.
 
 ```python
 from pathlib import Path
@@ -104,6 +115,20 @@ with TemporaryDirectory() as folder:
   scores, SQLite pages and temporary space. It evicts terms after a query.
   A value of zero drops all terms after each query. Each uncompressed
   snapshot array must fit in 256 MiB.
+
+**Memory and search time**
+
+On an Apple M4, we searched one million synthetic documents with the
+Python API at `aa2c849`. After 768 queries, median process RSS was 491.6 MB
+for the editable reader and 76.4 MB for the read-only reader. The queries
+took 30.2 ms and 36.0 ms respectively, excluding startup. Three extra queries
+with terms in every document brought read-only RSS to 144.6 MB.
+The export process peaked at 603.0 MB, including the benchmark code.
+
+These numbers cover three fresh readers per mode and one export on one Mac.
+The CLI also stores file locations and previews. See the
+<a href="https://github.com/IndexPier/indexpier-bench/tree/abc65890e7000cbeb6e4c028392e81d745d3fc20/results/standalone">measurements and reproduction steps</a>
+for sustained search, other collections, Lucene, Tantivy and SQLite FTS5.
 
 **File search limits**
 

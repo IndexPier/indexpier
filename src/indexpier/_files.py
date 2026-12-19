@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from pathspec import GitIgnoreSpec
 
+from ._snapshot import Snapshot, freeze
 from .index import Index
 
 EXTENSIONS = frozenset("""
@@ -96,9 +97,13 @@ def _index(database):
 
 
 @contextmanager
-def _snapshot(idx):
+def _catalog(idx):
     """Read catalog rows only when they match the revision loaded in RAM."""
     db = idx._db
+    if isinstance(idx, Snapshot):
+        # Snapshot keeps a read transaction open for the lifetime of the handle.
+        yield db
+        return
     db.execute("BEGIN")
     try:
         if idx._metadata() != (idx.codec, idx._version, idx.slots):
@@ -129,7 +134,7 @@ def _new(idx, root, passages, codec):
 
 def _sync(idx, root, passages):
     idx.open()
-    with _snapshot(idx) as db:
+    with _catalog(idx) as db:
         if db.execute("SELECT root FROM source").fetchall() != [(str(root),)]:
             raise ValueError("this index belongs to another folder, use a different --db")
         previous = {(path, line): (i, digest) for i, path, line, digest in
@@ -177,8 +182,35 @@ def sync(folder, database):
         return dict(**stats, **changes, passages=len(idx), bytes=idx.index_bytes)
 
 
+def export(idx, destination):
+    """Publish rankings and their matching path catalog in one SQLite file."""
+    def copy_catalog(out):
+        with _catalog(idx) as db:
+            root, = db.execute("SELECT root FROM source").fetchone()
+            out.execute("CREATE TABLE source(root TEXT NOT NULL, revision INTEGER NOT NULL)")
+            out.execute("INSERT INTO source VALUES (?,?)", (root, idx._version))
+            out.execute("CREATE TABLE passages(id INTEGER PRIMARY KEY, path TEXT, line INTEGER, "
+                        "end_line INTEGER, preview TEXT)")
+            rows = db.execute("SELECT id,path,line,end_line,preview FROM passages")
+            copied = out.executemany("INSERT INTO passages VALUES(?,?,?,?,?)", rows)
+            if copied.rowcount != len(idx):
+                raise ValueError("the file catalog is incomplete")
+
+    freeze(idx, destination, before_commit=copy_catalog)
+    return dict(snapshot=str(destination), revision=idx._version, passages=len(idx),
+                bytes=destination.stat().st_size)
+
+
 @contextmanager
-def reader(database):
+def reader(database, *, snapshot=None):
+    if snapshot is not None:
+        with Snapshot(snapshot) as idx:
+            tables = idx._db.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                     "AND name IN ('source','passages')").fetchall()
+            if len(tables) != 2:
+                raise ValueError("no file catalog, use 'indexpier freeze' for folder snapshots")
+            yield idx
+        return
     with _index(database) as idx:
         if not idx.path.is_file():
             raise ValueError("no file index here, run 'indexpier index FOLDER' first")
@@ -187,16 +219,20 @@ def reader(database):
 
 
 def status(idx):
-    with _snapshot(idx) as db:
+    with _catalog(idx) as db:
         root, = db.execute("SELECT root FROM source").fetchone()
         files, = db.execute("SELECT count(DISTINCT path) FROM passages").fetchone()
+        if isinstance(idx, Snapshot):
+            revision, = db.execute("SELECT revision FROM source").fetchone()
+            return dict(root=root, files=files, passages=len(idx), bytes=idx.path.stat().st_size,
+                        revision=revision, readonly=True)
         return dict(root=root, files=files, passages=len(idx), bytes=idx.index_bytes,
                     revision=idx._version, codec=idx.codec)
 
 
 def lookup(idx, query, limit):
     hits = idx.search(query, limit)
-    with _snapshot(idx) as db:
+    with _catalog(idx) as db:
         root, = db.execute("SELECT root FROM source").fetchone()
         results = []
         for i, score in hits:

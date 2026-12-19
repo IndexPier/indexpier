@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from indexpier import Index
-from indexpier._files import MAX_BYTES, lookup, reader, status, sync
+from indexpier._files import MAX_BYTES, export, lookup, reader, status, sync
 from indexpier.cli import main
 
 
@@ -23,11 +23,75 @@ class FolderTests(unittest.TestCase):
         self.db = self.folder / "search db"
 
     def run_cli(self, *args):
+        return self.invoke(*args, "--db", str(self.db))
+
+    def invoke(self, *args):
         output = StringIO()
         with redirect_stdout(output):
-            code = main([*args, "--db", str(self.db), "--json"])
+            code = main([*args, "--json"])
         self.assertEqual(code, 0)
         return [json.loads(s) for s in output.getvalue().splitlines()]
+
+    def test_frozen_file_search_survives_edits_and_source_removal(self):
+        f = self.folder / "notes.txt"
+        f.write_text("old")
+        self.run_cli("index", str(self.folder))
+        f.write_text("redis recovery\n" + "\n"*31 + "서울 복구")
+        self.run_cli("index", str(self.folder))
+        queries = "서울\nredis\nmissing\n"
+        with patch("sys.stdin", StringIO(queries)):
+            expected = self.run_cli("search", "--stdin")
+        snap = self.root / "read only #1.sqlite"
+        saved = self.run_cli("freeze", str(snap))[0]
+        self.assertEqual((saved["revision"], saved["passages"], saved["bytes"]),
+                         (2, 2, snap.stat().st_size))
+        self.assertEqual(snap.stat().st_mode & 0o077, 0)
+        f.write_text("other")
+        self.run_cli("index", str(self.folder))
+        self.assertFalse(self.run_cli("search", "서울")[0]["hits"])
+        self.folder.rename(self.root / "offline")
+        with patch("sys.stdin", StringIO(queries)):
+            self.assertEqual(self.invoke("search", "--stdin", "--snapshot", str(snap)), expected)
+        self.assertEqual(self.invoke("search", "서울", "--snapshot", str(snap))[0], expected[0])
+        info = self.invoke("status", "--snapshot", str(snap))[0]
+        self.assertEqual((info["files"], info["passages"], info["revision"], info["readonly"]),
+                         (1, 2, 2, True))
+        self.assertFalse(self.folder.exists())
+
+    def test_freeze_cannot_publish_a_stale_or_incomplete_catalog(self):
+        note = self.folder / "file.txt"
+        note.write_text("initial")
+        sync(self.folder, self.db)
+        snap = self.root / "file.sqlite"
+        with reader(self.db) as stale:
+            note.write_text("updated")
+            sync(self.folder, self.db)
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                export(stale, snap)
+        self.assertFalse(snap.exists())
+        with reader(self.db) as idx:
+            idx._db.execute("DELETE FROM passages")
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                export(idx, snap)
+        self.assertFalse(snap.exists())
+
+    def test_freeze_empty_folder_and_bad_inputs(self):
+        snap = self.root / "empty.sqlite"
+        sync(self.folder, self.db)
+        self.run_cli("freeze", str(snap))
+        self.assertEqual(self.invoke("search", "x", "--snapshot", str(snap))[0]["hits"], [])
+        with reader(self.db) as idx, self.assertRaises(FileExistsError):
+            export(idx, snap)
+        with Index(self.db) as idx:
+            idx.build(["term"])
+            plain = self.root / "plain.sqlite"
+            idx.freeze(plain)
+        with redirect_stderr(StringIO()) as err:
+            self.assertEqual(main(["search", "x", "--snapshot", str(plain)]), 1)
+            self.assertIn("no file catalog", err.getvalue())
+            with self.assertRaises(SystemExit) as status:
+                main(["status", "--snapshot", str(snap), "--db", str(self.db)])
+            self.assertEqual(status.exception.code, 2)
 
     def test_incremental_refresh_and_json_lines(self):
         f = self.folder / "cache.md"
