@@ -71,6 +71,40 @@ with TemporaryDirectory() as folder, Index(folder) as index:
   you call `vacuum()`. SQLite commits before the mapping reaches the caller.
   A crash in this interval requires recovery from an external backup.
 
+**Use less memory for repeated reads**
+
+Use `Index` for edits. Each open handle keeps the full inverted index in RAM.
+If a service has many readers, call `freeze()` once. Each `Snapshot` loads
+only the posting lists needed by the query. It returns the same ordered IDs
+and scores for that version. This option is available in Python.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from indexpier import Index, Snapshot
+
+with TemporaryDirectory() as folder:
+    path = Path(folder) / "v1.sqlite"
+    with Index(folder) as index:
+        index.build(["redis recovery", "release notes"])
+        expected = index.search("redis")
+        index.freeze(path)
+    with Snapshot(path) as reader:
+        assert reader.search("redis") == expected
+```
+
+- The destination directory must exist. Choose a new file name each time.
+  The reader keeps that version until you open another file. Treat this
+  copy as sensitive data. It does not need the original database for search.
+- Budget for the full editable index during export. If you keep both files,
+  add their sizes. The snapshot cannot accept edits. It can take longer
+  to search many common words for the first time.
+- `Snapshot(path, cache_bytes=16 << 20)` sets a 16 MiB target for cached
+  postings. It does not limit process RAM. Each reader also needs lengths,
+  scores, SQLite pages and temporary space. It evicts terms after a query.
+  A value of zero drops all terms after each query. Each uncompressed
+  snapshot array must fit in 256 MiB.
+
 **File search limits**
 
 The CLI searches UTF-8 text, Markdown and common source files in 32-line

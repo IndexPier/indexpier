@@ -65,6 +65,41 @@ with TemporaryDirectory() as folder, Index(folder) as index:
   지정하세요. 번호를 바꾸는 `preserve_ids=False`는 외부 원문과 색인의 저장 시점이
   달라질 수 있으므로 백업과 복구 절차가 필요합니다. README.md에 절차가 있습니다.
 
+**여러 프로세스에서 메모리를 적게 쓰는 방법**
+
+문서를 자주 바꿀 때는 `Index`를 사용하세요. 이때 각 프로세스는 역색인
+전체를 메모리에 올립니다. 같은 문서를 여러 프로세스에서 검색한다면
+`freeze()`로 읽기 전용 파일을 한 번 만들 수 있습니다. `Snapshot`은
+검색어에 필요한 문서 목록만 읽습니다. 같은 버전의 문서 번호, 순위와
+점수는 동일합니다. 이 기능은 Python에서 사용할 수 있습니다.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from indexpier import Index, Snapshot
+
+with TemporaryDirectory() as folder:
+    path = Path(folder) / "v1.sqlite"
+    with Index(folder) as index:
+        index.build(["redis recovery", "release notes"])
+        expected = index.search("redis")
+        index.freeze(path)
+    with Snapshot(path) as reader:
+        assert reader.search("redis") == expected
+```
+
+- 저장할 폴더가 있어야 합니다. 매번 새 파일 이름을 사용하세요. 원본을 수정해도
+  기존 파일의 검색 결과는 그대로입니다. 검색할 때 원본 색인 파일은 필요하지
+  않습니다. 읽기 전용 파일도 원문처럼 보호하세요.
+- 파일 생성 중에는 편집용 색인 전체가 메모리에 올라갑니다. 두 파일을 모두
+  보관한다면 디스크 용량을 합산하세요. 읽기 전용 파일은 수정할 수 없습니다.
+  흔한 단어 여러 개를 처음 검색할 때 시간이 더 걸릴 수 있습니다.
+- `Snapshot(path, cache_bytes=16 << 20)`의 기본값 16MiB는 검색한 단어의
+  문서 목록을 캐시에 남길 때 쓰는 목표치입니다. 프로세스는 문서 길이, 점수,
+  SQLite 페이지와 임시 공간에도 메모리를 씁니다. 검색이 끝나면 오래전에
+  사용한 단어부터 비웁니다. 0으로 설정하면 검색할 때마다 문서 목록을 비웁니다.
+  압축 전 개별 배열의 크기는 256MiB 이하여야 합니다.
+
 **파일 검색 범위**
 
 CLI는 UTF-8 텍스트, 마크다운, 주요 소스 파일을 32줄씩 나눕니다. 결과에는

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <list>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -67,10 +69,12 @@ public:
     }
 };
 
+struct Term;
 struct ScoreCache {
+    std::list<Term *>::iterator position;  // Used only by a read-only snapshot.
     uint64_t generation = 0;
     double idf = 0;
-    bool dense = false;
+    bool dense = false, external_pairs = false;
     std::vector<float> values;
 };
 
@@ -179,6 +183,38 @@ static bool better(const Hit &a, const Hit &b) {
     return a.value > b.value || (a.value == b.value && a.doc < b.doc);
 }
 
+// SQLite returns owned bytes. Copy only after checking their size. Never
+// dereference the bytes as a potentially misaligned array of IDs.
+template<class T>
+static void copy_array(PyObject *raw, std::vector<T> &out) {
+    if (!PyBytes_CheckExact(raw) || PyBytes_GET_SIZE(raw) % sizeof(T))
+        throw std::invalid_argument("invalid snapshot array");
+    const size_t bytes = PyBytes_GET_SIZE(raw);
+    out.resize(bytes / sizeof(T));
+    if (bytes) std::memcpy(out.data(), PyBytes_AS_STRING(raw), bytes);
+}
+
+// Unsigned differences turn long, sorted posting runs into repeated values
+// for the block compressor. Packed TF changes can wrap. Prefix sums restore
+// the original bits before the posting checks run.
+template<class T>
+static const char *differences(const T *data, size_t n, std::vector<T> &buffer) {
+    if (n < 2) return reinterpret_cast<const char *>(data);
+    buffer.resize(n);
+    buffer[0] = data[0];
+    for (size_t j = 1; j < n; ++j) buffer[j] = data[j] - data[j-1];
+    return reinterpret_cast<const char *>(buffer.data());
+}
+
+template<class T>
+static void restore(PyObject *raw, std::vector<T> &out) {
+    copy_array(raw, out);
+    for (size_t i = 1; i < out.size(); ++i) out[i] += out[i-1];
+}
+
+struct PythonError {};
+using Owned = std::unique_ptr<PyObject, decltype(&Py_DecRef)>;
+
 struct Index {
     // References to unordered_map elements remain valid across a rehash.
     std::unordered_map<std::string, Term> terms;
@@ -197,10 +233,91 @@ struct Index {
     bool loading = true;
     bool failed = false;
 
+    // The optional, immutable reader materializes exactly the same Term
+    // objects. The mutable path never calls Python to resolve a term.
+    bool frozen = false, busy = false;
+    PyObject *lookup = nullptr;  // Borrowed only during rank().
+    size_t cache_limit = 0, cached = 0;
+
+    std::list<Term *> loaded;
+
+    static size_t cost(const Term &t) {
+        return 256 + t.name->size() + t.rows.size() * (t.wide ? 12 : 8) + t.pairs.size() * 8;
+    }
+
+    void read_pairs(PyObject *raw, std::vector<uint64_t> &pairs) const {
+        restore(raw, pairs);
+        uint64_t last = 0;
+        for (size_t i = 0; i < pairs.size(); ++i) {
+            auto pair = pairs[i];
+            auto doc = static_cast<Id>(pair);
+            if (doc >= lengths.size() || lengths[doc] == missing || (i && pair <= last))
+                throw std::invalid_argument("invalid snapshot pair");
+            last = pair;
+        }
+    }
+
+    Term *fetch(std::string name, Kind type) {
+        Owned record(PyObject_CallFunction(lookup, "y#", name.data(),
+                                           static_cast<Py_ssize_t>(name.size())), Py_DecRef);
+        if (!record) throw PythonError{};
+        if (record.get() == Py_None) return nullptr;
+        if (!PyTuple_CheckExact(record.get()) || PyTuple_GET_SIZE(record.get()) != 4)
+            throw std::invalid_argument("invalid snapshot term");
+        auto at = [&](int n) { return PyTuple_GET_ITEM(record.get(), n); };
+        const auto ordinal = PyLong_AsUnsignedLong(at(0));
+        if (PyErr_Occurred()) throw PythonError{};
+        if (ordinal >= missing) throw std::invalid_argument("invalid term ID");
+        Term t(static_cast<Id>(ordinal), type);
+        restore(at(1), t.rows.expand());
+        if (!PyBytes_CheckExact(at(2))) throw std::invalid_argument("invalid frequency data");
+        if (PyBytes_GET_SIZE(at(2))) {
+            t.wide = std::make_unique<std::vector<Id>>();
+            copy_array(at(2), *t.wide);
+        }
+        t.cache = std::make_unique<ScoreCache>();
+        t.cache->external_pairs = at(3) == Py_None;
+        if (!t.cache->external_pairs) read_pairs(at(3), t.pairs.expand());
+        const auto n = t.rows.size();
+        if (!n || n > live || (t.wide && t.wide->size() != n))
+            throw std::invalid_argument("invalid posting count");
+        Id previous = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const auto doc = t.rows[i] >> (t.wide ? 0 : 8);
+            const auto tf = t.wide ? (*t.wide)[i] : t.rows[i] & 255;
+            if (doc >= lengths.size() || lengths[doc] == missing || !tf ||
+                tf > lengths[doc] || (i && doc <= previous))
+                throw std::invalid_argument("invalid snapshot posting");
+            previous = doc;
+        }
+        // The budget covers postings and estimated per-term overhead.
+        // Score buffers for dense words and query scratch are separate.
+        auto it = terms.try_emplace(std::move(name), std::move(t)).first;
+        it->second.name = &it->first;
+        auto &term = it->second;
+        term.cache->position = loaded.insert(loaded.end(), &term);
+        cached += cost(term);
+        return &it->second;
+    }
+
+    void release_cache() {
+        // No eviction while the ranker still uses pointers into the table.
+        while (frozen && cached > cache_limit && !loaded.empty()) {
+            auto *t = loaded.front();
+            loaded.pop_front();
+            cached -= cost(*t);
+            dense_bytes -= t->dense_bytes();
+            terms.erase(terms.find(*t->name));
+        }
+    }
+
     Term *find(std::string name, Kind type, bool insert) {
         auto it = terms.find(name);
-        if (it != terms.end()) return &it->second;
-        if (!insert) return nullptr;
+        if (it != terms.end()) {
+            if (frozen) loaded.splice(loaded.end(), loaded, it->second.cache->position);
+            return &it->second;
+        }
+        if (!insert) return lookup ? fetch(std::move(name), type) : nullptr;
         if (loading && next_term == 16384) terms.reserve(131072);
         if (next_term == missing) throw std::overflow_error("too many terms");
         it = terms.try_emplace(std::move(name), next_term++, type).first;
@@ -540,7 +657,8 @@ struct Index {
             }
             if (!t || t->type != Kind::Word) left = nullptr;
             else {
-                if (left && !left->pairs.empty() && seen.insert(key(left->ordinal, t->ordinal)).second)
+                if (left && (!left->pairs.empty() || left->cache->external_pairs) &&
+                    seen.insert(key(left->ordinal, t->ordinal)).second)
                     bonus.emplace_back(left, t);
                 left = t;
             }
@@ -595,11 +713,21 @@ struct Index {
                 }
             }
         }
+        std::vector<uint64_t> block;
         for (auto [a, b] : bonus) {
-            const auto &list = a->pairs;
+            const auto *first = a->pairs.begin(), *last = a->pairs.end();
+            if (a->cache->external_pairs) {
+                Owned raw(PyObject_CallFunction(lookup, "II", a->ordinal, b->ordinal), Py_DecRef);
+                if (!raw) throw PythonError{};
+                if (raw.get() == Py_None) continue;
+                read_pairs(raw.get(), block);
+                if (block.empty()) continue;
+                first = block.data();
+                last = first + block.size();
+            }
             const double value = .375 * (a->cache->idf + b->cache->idf);
-            auto it = std::lower_bound(list.begin(), list.end(), key(b->ordinal, 0));
-            for (; it != list.end() && (*it >> 32) == b->ordinal; ++it)
+            auto it = std::lower_bound(first, last, key(b->ordinal, 0));
+            for (; it != last && (*it >> 32) == b->ordinal; ++it)
                 scores[static_cast<Id>(*it)] += value;
         }
         std::vector<Hit> best;
@@ -645,8 +773,12 @@ static void release(PyObject *obj) {
     delete static_cast<Index *>(PyCapsule_GetPointer(obj, capsule));
 }
 
-static Index *get(PyObject *obj) {
+static Index *get(PyObject *obj, bool allow_reader = false) {
     auto *idx = static_cast<Index *>(PyCapsule_GetPointer(obj, capsule));
+    if (idx && (idx->busy || (idx->frozen && !allow_reader))) {
+        PyErr_SetString(PyExc_RuntimeError, "snapshot is busy or read-only");
+        return nullptr;
+    }
     if (idx && idx->failed) {
         PyErr_SetString(PyExc_RuntimeError, "failed mutation, reopen the index");
         return nullptr;
@@ -747,12 +879,118 @@ static PyObject *finish(PyObject *, PyObject *obj) {
     }
 }
 
-static PyObject *rank(PyObject *, PyObject *args) {
-    PyObject *obj, *features;
-    Py_ssize_t k;
-    if (!PyArg_ParseTuple(args, "OO!n:rank", &obj, &PyList_Type, &features, &k)) return nullptr;
-    auto *idx = get(obj);
+// A Python SQLite callback can re-enter the extension. Keep the capsule
+// alive on the argument stack and reject nested access to its term pointers.
+struct CallbackScope {
+    Index &index;
+    CallbackScope(Index &idx, PyObject *lookup) : index(idx) {
+        index.busy = true;
+        index.lookup = lookup;
+    }
+    ~CallbackScope() {
+        index.lookup = nullptr;
+        index.busy = false;
+        index.release_cache();
+    }
+};
+
+static PyObject *snapshot(PyObject *, PyObject *args) {
+    PyObject *obj, *put, *put_block;
+    if (!PyArg_ParseTuple(args, "OOO:snapshot", &obj, &put, &put_block)) return nullptr;
+    auto idx = get(obj);
     if (!idx) return nullptr;
+    if (idx->loading) {
+        PyErr_SetString(PyExc_RuntimeError, "unfinished index");
+        return nullptr;
+    }
+    CallbackScope guard(*idx, nullptr);
+    try {
+        // Insert in key order to keep the SQLite B-tree compact. Only the
+        // pointer list and one record at a time require temporary storage.
+        std::vector<const Term *> sorted;
+        sorted.reserve(idx->terms.size());
+        for (auto &entry : idx->terms) sorted.push_back(&entry.second);
+        std::sort(sorted.begin(), sorted.end(),
+                  [](auto a, auto b) { return *a->name < *b->name; });
+        std::vector<Id> rows;
+        std::vector<uint64_t> pairs;
+        for (auto *t : sorted) {
+            // A frequent word can have millions of right neighbors. Avoid
+            // fetching the whole list for each word. Keep all occurrences of
+            // a given right-hand word together so one lookup always suffices.
+            constexpr size_t group = 256;
+            const auto npairs = t->pairs.size();
+            const auto *edges = t->pairs.begin();
+            const bool split = npairs > 8192;
+            if (split) {
+                for (size_t start = 0; start < npairs;) {
+                    size_t end = std::min(start + group, npairs);
+                    while (end < npairs && (edges[end-1] >> 32) == (edges[end] >> 32)) ++end;
+                    Owned ok(PyObject_CallFunction(put_block, "IIy#", t->ordinal,
+                        static_cast<Id>(edges[end-1] >> 32), differences(edges+start, end-start, pairs),
+                        static_cast<Py_ssize_t>((end-start) * sizeof(uint64_t))), Py_DecRef);
+                    if (!ok) return nullptr;
+                    start = end;
+                }
+            }
+            Owned result(PyObject_CallFunction(put, "y#Iy#y#y#",
+                t->name->data(), static_cast<Py_ssize_t>(t->name->size()), t->ordinal,
+                differences(t->rows.begin(), t->rows.size(), rows),
+                static_cast<Py_ssize_t>(t->rows.size() * sizeof(Id)),
+                t->wide ? reinterpret_cast<const char *>(t->wide->data()) : "",
+                static_cast<Py_ssize_t>(t->wide ? t->wide->size() * sizeof(Id) : 0),
+                split ? nullptr : differences(edges, npairs, pairs),
+                static_cast<Py_ssize_t>(split ? 0 : npairs * sizeof(uint64_t))), Py_DecRef);
+            if (!result) return nullptr;
+        }
+        return PyBytes_FromStringAndSize(reinterpret_cast<const char *>(idx->lengths.data()),
+                                         idx->lengths.size() * sizeof(Id));
+    } catch (const std::bad_alloc &) {
+        return PyErr_NoMemory();
+    }
+}
+
+static PyObject *reader(PyObject *, PyObject *args) {
+    PyObject *raw;
+    Py_ssize_t limit, live;
+    if (!PyArg_ParseTuple(args, "Onn:reader", &raw, &limit, &live)) return nullptr;
+    try {
+        auto idx = std::make_unique<Index>();
+        copy_array(raw, idx->lengths);
+        if (limit < 0 || idx->lengths.size() >= missing)
+            throw std::invalid_argument("invalid snapshot size");
+        for (const auto len : idx->lengths) {
+            if (len == missing) continue;
+            ++idx->live;
+            idx->total += len;
+        }
+        if (live != idx->live) throw std::invalid_argument("invalid snapshot document count");
+        idx->loading = false;
+        idx->frozen = true;
+        idx->cache_limit = static_cast<size_t>(limit);
+        auto *obj = PyCapsule_New(idx.get(), capsule, release);
+        if (obj) idx.release();
+        return obj;
+    } catch (const std::bad_alloc &) {
+        return PyErr_NoMemory();
+    } catch (const std::exception &e) {
+        PyErr_SetString(PyExc_ValueError, e.what());
+        return nullptr;
+    }
+}
+
+static PyObject *rank(PyObject *, PyObject *args) {
+    PyObject *obj, *features, *lookup = nullptr;
+    Py_ssize_t k;
+    if (!PyArg_ParseTuple(args, "OO!n|O:rank", &obj, &PyList_Type, &features, &k, &lookup))
+        return nullptr;
+    auto *idx = get(obj, true);
+    if (!idx) return nullptr;
+    if (idx->frozen != (lookup != nullptr)) {
+        PyErr_SetString(PyExc_ValueError, "wrong reader mode");
+        return nullptr;
+    }
+    CallbackScope guard(*idx, lookup);
     try {
         auto best = idx->rank(features, k > 0 ? static_cast<size_t>(k) : 0);
         auto *out = PyList_New(static_cast<Py_ssize_t>(best.size()));
@@ -763,6 +1001,8 @@ static PyObject *rank(PyObject *, PyObject *args) {
             PyList_SET_ITEM(out, static_cast<Py_ssize_t>(j), item);
         }
         return out;
+    } catch (const PythonError &) {
+        return nullptr;
     } catch (const std::bad_alloc &) {
         idx->failed = true;
         return PyErr_NoMemory();
@@ -778,6 +1018,8 @@ static PyMethodDef methods[] = {
     {"load_block", load_block, METH_VARARGS, "Append v1 rows from one UTF-8 block."},
     {"trim", trim, METH_O, "Release unused posting capacity."},
     {"finish", finish, METH_O, "Sort and deduplicate word pairs."},
+    {"snapshot", snapshot, METH_VARARGS, "Stream a read-only copy of the postings."},
+    {"reader", reader, METH_VARARGS, "Open a read-only index with lazy term lookup."},
     {"rank", rank, METH_VARARGS, "Rank analyzed terms and adjacency features."},
     {nullptr, nullptr, 0, nullptr}
 };

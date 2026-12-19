@@ -221,6 +221,11 @@ class Index:
             raise RuntimeError("maintenance requires no active transaction")
         return db
 
+    def freeze(self, path: str | PathLike) -> None:
+        """Write this handle's current version to a new read-only search file."""
+        from ._snapshot import freeze
+        freeze(self, path)
+
     def vacuum(self) -> None:
         """Reclaim unused SQLite pages outside a transaction. IDs stay unchanged.
 
