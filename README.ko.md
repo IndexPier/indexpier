@@ -1,0 +1,91 @@
+**IndexPier** · 한국어 · English in README.md
+
+IndexPier는 프로그램 안에서 실행하는 로컬 전문 검색엔진입니다. 문서에서 뽑은
+검색어를 압축해 SQLite에 저장합니다. 검색할 때는 메모리에 올린 역색인에서
+관련 문서를 찾습니다. 검색에 외부 API나 AI 모델을 사용하지 않습니다.
+
+현재 비공개 알파 버전입니다. 패키지 저장소에 배포하지 않았으며 공개용
+라이선스는 아직 결정하지 않았습니다.
+
+**터미널에서 사용하기**
+
+macOS 또는 Linux에서 리틀 엔디언 CPython 3.10 이상, Python 개발 헤더,
+C++17 컴파일러가 필요합니다. 저장소 최상위 폴더에서 실행하세요.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+work=$(mktemp -d)
+mkdir "$work/notes"
+printf '%s\n' 'Redis 복제 지연이 줄었다.' > "$work/notes/cache.md"
+printf '%s\n' '서울 서비스 복구 기록' > "$work/notes/events.txt"
+indexpier index "$work/notes" --db "$work/db"
+indexpier search "복제 지연" --db "$work/db"
+printf 'redis\n서울\n' | indexpier search --stdin --db "$work/db"
+indexpier status --db "$work/db" --json
+```
+
+원본을 수정한 다음 같은 경로로 `indexpier index`를 실행하면 파일을 다시
+읽고 추가·수정·삭제된 문단을 한 번에 반영합니다. 자동으로 변경을 감지하지
+않습니다. `--db`를 생략하면 현재 위치의 `.indexpier`를 사용합니다. 원본 폴더가
+다르면 별도의 색인 폴더를 지정하세요.
+
+**Python에서 사용하기**
+
+```python
+from tempfile import TemporaryDirectory
+from indexpier import Index
+
+with TemporaryDirectory() as folder, Index(folder) as index:
+    index.build(["캐시 장애", "배포 기록", "東京駅"])
+    hit = index.search("캐시", limit=1)[0]
+    print(hit.document_id, hit.score)
+    index.replace(hit.document_id, "정상화")
+    ids = index.apply({1: None}, additions=["서울 복구"])
+    index.open()
+    assert index.search("서울")[0].document_id == ids.start
+    assert not index.search("캐시")
+```
+
+- `build(texts)`는 기존 색인을 교체합니다. 입력 순서대로 0부터 번호를
+  부여합니다. 저장한 색인은 `open()`으로 다시 엽니다. 기본 압축 방식은 zlib이고
+  CPython 3.14 이상에서는 `codec="zstd"`도 지정할 수 있습니다.
+- `search(query, limit=7)`은 점수가 높은 순으로 문서 번호와 점수를 돌려줍니다.
+  동점이면 번호가 작은 문서가 먼저 나옵니다. 영문 단어의 어간과 한중일 문자의
+  조합을 활용합니다. 영문 어간 추출을 끄려면 `method="cjk"`로 생성하고 다시
+  열 때도 같은 옵션을 사용하세요.
+- `append(text)`는 새 번호를 반환합니다. `replace(id, text)`와 `delete(id)`는
+  즉시 저장합니다. 여러 변경을 묶을 때는 `apply()`를 사용하고 삭제할 문서에
+  `None`을 지정하세요. 새 번호는 `range`로 반환합니다.
+- 스레드마다 별도 인스턴스를 사용하세요. 다른 인스턴스가 저장한 내용을 보려면
+  `open()`을 호출하세요. 오래된 상태에서 덮어쓰기는 차단됩니다.
+- 원문과 문서 번호는 호출 프로그램이 관리합니다. `compact()`는 기본적으로
+  기존 번호를 유지합니다. 삭제한 끝 번호를 다시 써도 될 때만 `trim_tail=True`를
+  지정하세요. 번호를 바꾸는 `preserve_ids=False`는 외부 원문과 색인의 저장 시점이
+  달라질 수 있으므로 백업과 복구 절차가 필요합니다. README.md에 절차가 있습니다.
+
+**파일 검색 범위**
+
+CLI는 UTF-8 텍스트, 마크다운, 주요 소스 파일을 32줄씩 나눕니다. 결과에는
+상대 경로, 1부터 시작하는 줄 범위, 점수와 첫 번째 비어 있지 않은 줄의 앞
+140자가 나옵니다. 미리보기 줄에는 검색어가 없을 수 있습니다. `--json`은
+구조화된 결과를 출력합니다. `--stdin`은 색인을 한 번만 열고 입력 한 줄마다
+JSON 한 줄을 출력합니다.
+
+숨김 경로, 심볼릭 링크, 주요 빌드·의존성 폴더는 제외합니다. 각 폴더에서
+.gitignore와 .indexpierignore를 적용합니다. 상위 폴더에서 제외한 경로는
+하위 규칙으로 복원하지 않습니다. `skipped`는 2MiB 초과, 잘못된 UTF-8,
+널 바이트가 있는 대상 파일 수입니다. 확장자 목록은 src/indexpier/_files.py에
+있습니다. PDF와 OCR은 지원하지 않습니다.
+
+Python은 `live.sqlite`에 분석된 단어를 저장합니다. CLI는 `files.sqlite`에
+경로, 줄 범위와 미리보기도 저장합니다. 두 파일 모두 원문처럼 보호하세요.
+공유 폴더나 Git 저장소에 색인을 올리지 마세요.
+
+**검증**
+
+설치 후 `python -m unittest discover -s tests`를 실행하세요. C++ 코드 변경
+후에는 다시 설치하세요. IndexPier/indexpier-bench의 `1662530`에서 코어를
+분리했습니다. 비교 실험과 원본 측정값은 해당 저장소에서 관리합니다.
+반복 검색 시간과 별도로 색인 준비 시간, 메모리 사용량, 디스크 크기를 확인하세요.
