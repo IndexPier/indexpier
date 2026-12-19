@@ -62,7 +62,7 @@ def main(argv=None):
         if args.command == "index":
             _print(sync(args.folder, database), args.json)
             return 0
-        with reader(database, snapshot=snapshot) as idx:
+        with reader(database, snapshot=snapshot, metadata_only=args.command == "status") as idx:
             if args.command == "freeze":
                 _print(export(idx, args.destination), args.json)
             elif args.command == "status":

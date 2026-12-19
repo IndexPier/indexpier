@@ -143,7 +143,7 @@ class Index:
         """Replace this index atomically. Do not overwrite unrelated databases."""
         self._build(docs, codec)
 
-    def _build(self, docs, codec, *, before_commit=None):
+    def _build(self, docs, codec, *, materialize=True):
         _check_codec(codec)
         if isinstance(docs, (str, bytes)):
             raise TypeError("pass an iterable of documents, not a single string")
@@ -164,14 +164,18 @@ class Index:
             size = 0
             while rows := [self._encode(doc) for doc in islice(iterator, BLOCK)]:
                 db.execute("INSERT INTO blocks VALUES(?,?)", (size // BLOCK, _pack(rows, codec)))
-                raw = b"\n".join(rows)
-                self._native.load_block(self._index, raw, len(rows))
+                if materialize:
+                    self._native.load_block(self._index, b"\n".join(rows), len(rows))
                 size += len(rows)
-            self._native.finish(self._index)
+                if size >= 2**32:
+                    raise ValueError("too many documents")
+            if materialize:
+                self._native.finish(self._index)
+            else:
+                # A file indexing command closes immediately after the commit.
+                self._index = None
             db.execute("INSERT OR REPLACE INTO meta VALUES(1,?,?,?,?,?)",
                        (FORMAT, self.analyzer.name, codec, version + 1, size))
-            if before_commit is not None:
-                before_commit(db)
             db.commit()
             self.codec = codec
             self._version = version + 1
@@ -331,12 +335,47 @@ class Index:
                 warnings.warn(f"compaction committed but VACUUM failed: {exc}", RuntimeWarning)
         return keep
 
+    def _write_blocks(self, groups, *, collect):
+        """Write sorted block edits. Only an open reader needs to replay them in RAM."""
+        db = self._db
+        pending = []
+        for block, changes in groups:
+            count = min(BLOCK, max(0, self.slots - block * BLOCK))
+            rows = []
+            if count:
+                record = db.execute("SELECT payload FROM blocks WHERE id=?", (block,)).fetchone()
+                if not record:
+                    raise ValueError("missing document block")
+                rows = _unpack(record[0], count, self.codec)
+            dirty = False
+            for doc_id, new in changes:
+                i = doc_id % BLOCK
+                if doc_id < self.slots:
+                    old = rows[i]
+                    if old == REMOVED:
+                        raise KeyError(doc_id)
+                    if old == new:
+                        continue
+                    rows[i] = new
+                else:
+                    if i != len(rows) or doc_id >= 2**32 - 1:
+                        raise ValueError("invalid new document ID")
+                    old = REMOVED
+                    rows.append(new)
+                dirty = True
+                if collect:
+                    pending.append((doc_id, old, new))
+            if dirty:
+                payload = _pack(rows, self.codec)
+                if count:
+                    db.execute("UPDATE blocks SET payload=? WHERE id=?", (payload, block))
+                else:
+                    db.execute("INSERT INTO blocks VALUES(?,?)", (block, payload))
+        return pending
+
     def apply(self, replacements: Mapping[int, str | None], *,
               additions: Iterable[str] = ()) -> range:
         """Commit one batch. None removes a live ID. Return the range of new IDs."""
-        return self._apply(replacements, additions)
-
-    def _apply(self, replacements, additions, *, before_commit=None):
         if isinstance(additions, (str, bytes)):
             raise TypeError("pass an iterable of documents for additions")
         if self._db is None:
@@ -353,7 +392,7 @@ class Index:
         for text in additions:
             groups[end // BLOCK].append((end, self._encode(text)))
             end += 1
-        if not groups and before_commit is None:
+        if not groups:
             return range(start, end)
 
         db = self._db
@@ -363,47 +402,16 @@ class Index:
             if self._metadata() != (self.codec, self._version, self.slots):
                 raise RuntimeError("index changed, call open() before writing")
             live = self.n
-            pending = []
-            for block, changes in sorted(groups.items()):
-                count = min(BLOCK, max(0, self.slots - block * BLOCK))
-                rows = []
-                if count:
-                    record = db.execute("SELECT payload FROM blocks WHERE id=?", (block,)).fetchone()
-                    if not record:
-                        raise ValueError("missing document block")
-                    rows = _unpack(record[0], count, self.codec)
-                dirty = False
-                for doc_id, new in changes:
-                    i = doc_id % BLOCK
-                    if doc_id < start:
-                        old = rows[i]
-                        if old == REMOVED:
-                            raise KeyError(doc_id)
-                        if old == new:
-                            continue
-                        rows[i] = new
-                    else:
-                        old = REMOVED
-                        rows.append(new)
-                    dirty = True
-                    pending.append((doc_id, old, new))
-                    live += (old == REMOVED) - (new == REMOVED)
-                if dirty:
-                    payload = _pack(rows, self.codec)
-                    if count:
-                        db.execute("UPDATE blocks SET payload=? WHERE id=?", (payload, block))
-                    else:
-                        db.execute("INSERT INTO blocks VALUES(?,?)", (block, payload))
+            pending = self._write_blocks(sorted(groups.items()), collect=True)
             # Validate all requested IDs before mutating RAM. If a native write
             # or commit fails, discard the snapshot and let SQLite roll back.
-            if before_commit is not None:
-                before_commit(db)
-            changed = bool(pending) or before_commit is not None
+            changed = bool(pending)
             if changed:
                 db.execute("UPDATE meta SET slots=?, revision=revision+1 WHERE id=1", (end,))
                 mutating = True
                 for doc_id, old, new in pending:
                     self._native.change(self._index, doc_id, _features(old), _features(new))
+                    live += (old == REMOVED) - (new == REMOVED)
             db.commit()
             self._version += changed
             self.n, self.slots = live, end

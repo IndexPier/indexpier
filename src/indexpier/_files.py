@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from hashlib import sha256
+from itertools import groupby
 import os
 from pathlib import Path
 from typing import NamedTuple
@@ -9,7 +10,7 @@ from typing import NamedTuple
 from pathspec import GitIgnoreSpec
 
 from ._snapshot import Snapshot, freeze
-from .index import Index
+from .index import BLOCK, REMOVED, Index, _unpack
 
 EXTENSIONS = frozenset("""
 .md .markdown .txt .rst .adoc .py .pyi .js .jsx .ts .tsx .mjs .cjs .c .h .cpp
@@ -114,55 +115,82 @@ def _catalog(idx):
 
 
 def _new(idx, root, passages, codec):
-    locations = []
-
     def texts():
-        for doc_id, (meta, body) in enumerate(passages):
-            locations.append((doc_id, *meta))
-            yield body
-
-    def write(db):
+        # _build consumes this iterator inside the same transaction as the blocks.
+        db = idx._db
         db.execute("CREATE TABLE source(root TEXT NOT NULL)")
         db.execute("INSERT INTO source VALUES (?)", (str(root),))
         db.execute("CREATE TABLE passages(id INTEGER PRIMARY KEY, path TEXT, line INTEGER, "
                    "end_line INTEGER, digest BLOB, preview TEXT, UNIQUE(path,line))")
-        db.executemany("INSERT INTO passages VALUES(?,?,?,?,?,?)", locations)
+        for doc_id, (meta, body) in enumerate(passages):
+            db.execute("INSERT INTO passages VALUES(?,?,?,?,?,?)", (doc_id, *meta))
+            yield body
 
-    idx._build(texts(), codec, before_commit=write)
-    return dict(added=len(locations), updated=0, removed=0)
+    idx._build(texts(), codec, materialize=False)
+    return dict(added=len(idx), updated=0, removed=0)
+
+
+def _live_ids(idx):
+    """Validate the saved blocks against the catalog with one byte per slot."""
+    ids = idx._db.execute("SELECT id FROM passages ORDER BY id")
+    live = bytearray()
+    for _, payload, count in idx._blocks():
+        for row in _unpack(payload, count, idx.codec):
+            row.decode("utf-8")
+            if row != REMOVED and next(ids, None) != (len(live),):
+                raise ValueError("the file catalog is incomplete")
+            live.append(row != REMOVED)
+    if next(ids, None) is not None:
+        raise ValueError("unexpected file catalog entry")
+    return live
 
 
 def _sync(idx, root, passages):
-    idx.open()
-    with _catalog(idx) as db:
+    # No searches run in this process. Stage only modified runs in SQLite and
+    # release the metadata for each file as soon as the next file starts.
+    idx._connect(False)
+    with idx._db as db:
+        db.execute("PRAGMA temp_store=FILE")
+        db.execute("BEGIN IMMEDIATE")
+        idx.codec, idx._version, idx.slots = idx._metadata()
         if db.execute("SELECT root FROM source").fetchall() != [(str(root),)]:
             raise ValueError("this index belongs to another folder, use a different --db")
-        previous = {(path, line): (i, digest) for i, path, line, digest in
-                    db.execute("SELECT id,path,line,digest FROM passages")}
-    if len(previous) != len(idx):
-        raise ValueError("the file catalog is incomplete")
-    updates, additions, locations = {}, [], []
-    for meta, body in passages:
-        old = previous.pop((meta.path, meta.line), None)
-        if old is None:
-            doc_id = idx.slots + len(additions)
-            additions.append(body)
-        else:
-            doc_id, digest = old
-            if digest == meta.digest:
-                continue
-            updates[doc_id] = body
-        locations.append((doc_id, *meta))
+        unseen = _live_ids(idx)
+        total = unseen.count(1)
+        db.execute("CREATE TEMP TABLE edits(id INTEGER PRIMARY KEY, encoded BLOB NOT NULL)")
+        added = updated = 0
+        active = None
+        for meta, body in passages:
+            if active != meta.path:
+                active = meta.path
+                previous = {line: (i, digest) for i, line, digest in db.execute(
+                    "SELECT id,line,digest FROM passages WHERE path=?", (active,))}
+            old = previous.get(meta.line)
+            if old is None:
+                doc_id = idx.slots + added
+                added += 1
+            else:
+                doc_id, digest = old
+                unseen[doc_id] = 0
+                if digest == meta.digest:
+                    continue
+                updated += 1
+                db.execute("DELETE FROM passages WHERE id=?", (doc_id,))
+            db.execute("INSERT INTO passages VALUES(?,?,?,?,?,?)", (doc_id, *meta))
+            db.execute("INSERT INTO edits VALUES(?,?)", (doc_id, idx._encode(body)))
 
-    def write(db):
-        db.executemany("DELETE FROM passages WHERE id=?", ((i,) for i in updates))
-        db.executemany("INSERT INTO passages VALUES(?,?,?,?,?,?)", locations)
-
-    counts = dict(added=len(additions), updated=len(updates), removed=len(previous))
-    updates.update((i, None) for i, _ in previous.values())
-    if updates or additions:
-        idx._apply(updates, additions, before_commit=write)
-    return counts
+        removed = unseen.count(1)
+        if removed:
+            db.executemany("INSERT INTO edits VALUES(?,?)",
+                           ((i, REMOVED) for i, stale in enumerate(unseen) if stale))
+            db.execute("DELETE FROM passages WHERE id IN (SELECT id FROM edits WHERE encoded=?)",
+                       (REMOVED,))
+        if added or updated or removed:
+            edits = db.execute("SELECT id,encoded FROM edits ORDER BY id")
+            idx._write_blocks(groupby(edits, key=lambda row: row[0] // BLOCK), collect=False)
+            db.execute("UPDATE meta SET slots=slots+?, revision=revision+1 WHERE id=1", (added,))
+    idx.n = total + added - removed
+    return dict(added=added, updated=updated, removed=removed)
 
 
 def sync(folder, database):
@@ -202,7 +230,7 @@ def export(idx, destination):
 
 
 @contextmanager
-def reader(database, *, snapshot=None):
+def reader(database, *, snapshot=None, metadata_only=False):
     if snapshot is not None:
         with Snapshot(snapshot) as idx:
             tables = idx._db.execute("SELECT name FROM sqlite_master WHERE type='table' "
@@ -214,7 +242,15 @@ def reader(database, *, snapshot=None):
     with _index(database) as idx:
         if not idx.path.is_file():
             raise ValueError("no file index here, run 'indexpier index FOLDER' first")
-        idx.open()
+        if metadata_only:
+            idx._connect(False)
+            with idx._db as db:
+                db.execute("BEGIN")
+                idx.codec, idx._version, idx.slots = idx._metadata()
+                idx.n = _live_ids(idx).count(1)
+                idx._index = None
+        else:
+            idx.open()
         yield idx
 
 

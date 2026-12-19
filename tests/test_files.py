@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from indexpier import Index
+from indexpier import Index, _native
 from indexpier._files import MAX_BYTES, export, lookup, reader, status, sync
 from indexpier.cli import main
 
@@ -186,3 +186,83 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(len(idx), 1)
         with reader(self.db) as idx:
             self.assertEqual(len(idx), 0)
+
+    def test_build_refresh_and_status_do_not_materialize_posting_lists(self):
+        first = self.folder / "a.txt"
+        second = self.folder / "b.txt"
+        first.write_text("alpha\n" + "\n"*31 + "beta")
+        second.write_text("zulu")
+        with patch.object(_native, "load_block", side_effect=AssertionError("loaded postings")), \
+                patch.object(_native, "change", side_effect=AssertionError("edited postings")):
+            self.assertEqual(sync(self.folder, self.db)["added"], 3)
+            self.assertEqual(self.run_cli("status")[0]["passages"], 3)
+            self.assertEqual(sync(self.folder, self.db)["updated"], 0)
+            self.assertEqual(self.run_cli("status")[0]["revision"], 1)
+            first.write_text("alpha\n" + "\n"*31 + "replaced" + "\n"*32 + "newentry")
+            second.unlink()
+            stats = sync(self.folder, self.db)
+            self.assertEqual((stats["updated"], stats["added"], stats["removed"]), (1, 1, 1))
+            self.assertEqual(self.run_cli("status")[0]["revision"], 2)
+        with reader(self.db) as idx:
+            self.assertEqual((len(idx), idx.slots), (3, 4))
+            for term, doc_id in (("alpha", 0), ("replaced", 1), ("newentry", 3)):
+                self.assertEqual(idx.search(term)[0].document_id, doc_id)
+            self.assertFalse(idx.search("zulu beta"))
+
+    def test_bulk_refresh_keeps_slots_and_only_rewrites_affected_blocks(self):
+        note = self.folder / "many.md"
+        lines = [f"row{i}" for i in range(95)]
+        note.write_text("".join(line + "\n"*32 for line in lines))
+        sync(self.folder, self.db)
+
+        def blocks():
+            with reader(self.db) as idx:
+                return [raw for _, raw, _ in idx._blocks()]
+
+        old = blocks()
+        lines[31] = ""
+        lines[33] = "rOw33!"  # Same analyzed runs, different file preview.
+        lines[64] = "changed"
+        lines.extend(f"extra{i}" for i in range(68))
+        note.write_text("".join(line + "\n"*32 for line in lines))
+        stats = sync(self.folder, self.db)
+        self.assertEqual((stats["added"], stats["removed"], stats["updated"]), (68, 1, 2))
+        new = blocks()
+        self.assertEqual(len(new), 6)
+        self.assertNotEqual(old[0], new[0])
+        self.assertEqual(old[1], new[1])
+        self.assertNotEqual(old[2], new[2])
+        with reader(self.db) as idx:
+            self.assertEqual((len(idx), idx.slots), (162, 163))
+            self.assertFalse(idx.search("row31 row64"))
+            self.assertEqual(idx.search("extra67")[0].document_id, 162)
+            self.assertEqual(lookup(idx, "row33", 1)["hits"][0]["preview"], "rOw33!")
+        note.unlink()
+        self.assertEqual(sync(self.folder, self.db)["removed"], 162)
+        self.assertEqual(sync(self.folder, self.db)["removed"], 0)
+        note.write_text("back")
+        self.assertEqual(sync(self.folder, self.db)["added"], 1)
+        with reader(self.db) as idx:
+            self.assertEqual(idx.search("back")[0].document_id, 163)
+
+    def test_late_read_failure_rolls_back_already_streamed_changes(self):
+        a, b = self.folder / "a.md", self.folder / "b.md"
+        a.write_text("original")
+        b.write_text("unchanged")
+        sync(self.folder, self.db)
+        a.write_text("replacement")
+        with patch("indexpier._files._read", side_effect=["replacement", PermissionError()]):
+            with self.assertRaises(PermissionError):
+                sync(self.folder, self.db)
+        with reader(self.db) as idx:
+            self.assertEqual(status(idx)["revision"], 1)
+            self.assertEqual(lookup(idx, "original", 1)["hits"][0]["preview"], "original")
+            self.assertFalse(idx.search("replacement"))
+
+    def test_inconsistent_catalog_prevents_a_sync_even_with_the_same_row_count(self):
+        (self.folder / "old.txt").write_text("original")
+        sync(self.folder, self.db)
+        with reader(self.db) as idx:
+            idx._db.execute("UPDATE passages SET id=7 WHERE id=0")
+        with self.assertRaisesRegex(ValueError, "catalog"):
+            sync(self.folder, self.db)

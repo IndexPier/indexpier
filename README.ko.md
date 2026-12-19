@@ -1,7 +1,7 @@
 **IndexPier** · <a href="./README.md">English</a> · 한국어
 
 IndexPier는 프로그램 안에서 실행하는 로컬 전문 검색엔진입니다. 문서에서 뽑은
-단어를 압축해 SQLite에 저장합니다. 문서를 수정할 때는 역색인 전체를
+단어를 압축해 SQLite에 저장합니다. Python의 편집용 `Index`는 역색인 전체를
 메모리에 올립니다. 읽기 전용 파일은 검색어에 필요한 목록만 불러옵니다.
 검색에 외부 API나 AI 모델을 사용하지 않습니다.
 
@@ -34,6 +34,13 @@ indexpier status --snapshot "$work/notes-v1.sqlite"
 읽고 추가·수정·삭제된 문단을 한 번에 반영합니다. 자동으로 변경을 감지하지
 않습니다. `--db`를 생략하면 현재 위치의 `.indexpier`를 사용합니다. 원본 폴더가
 다르면 별도의 색인 폴더를 지정하세요.
+
+터미널의 `index` 명령은 문단을 읽는 대로 분석한 단어와 위치를 저장합니다.
+다시 실행하면 파일별로 변경 사항을 대조하고 변경한 단어를 SQLite에 임시 저장합니다.
+삭제 확인용으로 문서 번호 하나당 1바이트가 필요합니다. 임시 디스크 공간을 확보하고
+같은 색인에서 한 번에 한 작업씩 실행하세요. 편집용으로 검색하거나 `freeze`를
+실행할 때는 역색인 전체를 메모리에 올립니다. `--stdin`으로 여러 질문을 보내면
+질문마다 역색인을 다시 만들지 않아도 됩니다.
 
 `freeze`는 색인, 원본 폴더 경로, 줄 범위와 미리보기를 새 파일 하나에 저장합니다.
 이 파일만 있어도 `search`와 `status`를 실행할 수 있습니다. 편집할 색인 폴더에는
@@ -124,6 +131,14 @@ Apple M4 한 대에서 합성 문서 100만 개를 Python API로 검색했습니
 터미널에서 만드는 파일에는 경로와 미리보기가 추가됩니다. 연속 검색 결과, 다른 문서
 모음, Lucene·Tantivy·SQLite FTS5와의 비교는
 <a href="https://github.com/IndexPier/indexpier-bench/blob/abc65890e7000cbeb6e4c028392e81d745d3fc20/results/standalone/README.ko.md">측정 기록과 재현 방법</a>에서 확인하세요.
+
+별도로 합성 파일 1,000개에 짧은 문단 100만 개를 넣고 터미널 명령을 버전별로
+네 번씩 실행했습니다. 0.1.0a3에서 0.1.0a4로 바꾸자 `index` 명령의 최고 RSS
+중앙값이 972.6MB에서 71.5MB로, 변경 없는 재실행은 901.0MB에서 55.7MB로
+줄었습니다. 0.1.0a4에서도 `freeze`는 517.8MB를 썼습니다. 한 프로세스에서
+768건을 검색할 때의 최고 RSS는 `--db`가 490.4MB, `--snapshot`이 77.1MB였습니다.
+파일 크기는 각각 274.5MB, 218.8MB였습니다.
+<a href="https://github.com/IndexPier/indexpier-bench/blob/bench/standalone-scale/results/standalone/cli.csv">명령별 측정값</a>에서 범위도 확인하세요.
 
 **파일 검색 범위**
 

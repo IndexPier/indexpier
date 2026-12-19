@@ -35,6 +35,13 @@ It reads the files and updates changed, new and removed passages in one
 transaction. It does not watch the folder. A missing `--db` selects
 `.indexpier` in the current directory. A database belongs to one source root.
 
+The CLI stores analyzed terms and file locations as it scans. A refresh checks
+each file against its saved rows and stages changed terms in SQLite. It needs
+one byte per document slot to track removals. Allow temporary disk space and
+run one refresh at a time. Only editable search and `freeze` need the full
+inverted index in memory. A new editable search process rebuilds it from the
+saved terms. Use `--stdin` to share this work across queries.
+
 `freeze` writes a new file with the search index, original folder path, line
 ranges and previews. You can run `search` or `status` on this file alone.
 Use `--snapshot` with a file or `--db` with a directory. The snapshot keeps
@@ -125,10 +132,17 @@ took 30.2 ms and 36.0 ms respectively, excluding startup. Three extra queries
 with terms in every document brought read-only RSS to 144.6 MB.
 The export process peaked at 603.0 MB, including the benchmark code.
 
-These numbers cover three fresh readers per mode and one export on one Mac.
-The CLI also stores file locations and previews. See the
+These numbers cover three fresh readers per mode and one export on one Mac. See the
 <a href="https://github.com/IndexPier/indexpier-bench/tree/abc65890e7000cbeb6e4c028392e81d745d3fc20/results/standalone">measurements and reproduction steps</a>
 for sustained search, other collections, Lucene, Tantivy and SQLite FTS5.
+
+We also measured the CLI on 1,000 generated files with one million short
+passages. From 0.1.0a3 to 0.1.0a4, the median peak RSS of `index` fell from
+972.6 to 71.5 MB. An unchanged refresh fell from 901.0 to 55.7 MB. Each
+version ran four times. In 0.1.0a4, `freeze` still peaked at 517.8 MB.
+For 768 queries in one CLI process, the peaks were 490.4 MB with `--db`
+and 77.1 MB with `--snapshot`. The files used 274.5 and 218.8 MB respectively.
+See the <a href="https://github.com/IndexPier/indexpier-bench/blob/bench/standalone-scale/results/standalone/cli.csv">per-command results</a>.
 
 **File search limits**
 
