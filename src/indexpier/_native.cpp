@@ -20,9 +20,58 @@ constexpr Id missing = std::numeric_limits<Id>::max();
 constexpr size_t dense_limit = 16 * 1024 * 1024;
 constexpr char capsule[] = "indexpier._native.Index";
 
-struct Posting {
-    Id label;
-    float score;
+// Most identifier terms can live entirely inside the hash table. Allocate a
+// vector only when a second item arrives. Empty is reserved for the inline
+// representation. In vector mode all values (including document 0) are valid.
+template<class T, T Empty>
+class PostingList {
+    T first = Empty;
+    std::unique_ptr<std::vector<T>> more;
+public:
+    size_t size() const { return more ? more->size() : size_t(first != Empty); }
+    bool empty() const { return !size(); }
+    T *begin() { return more && !more->empty() ? more->data() : &first; }
+    const T *begin() const { return more && !more->empty() ? more->data() : &first; }
+    T *end() { return begin() + size(); }
+    const T *end() const { return begin() + size(); }
+    T &operator[](size_t i) { return begin()[i]; }
+    T &back() { return *(end() - 1); }
+
+    std::vector<T> &expand() {
+        if (!more) {
+            more = std::make_unique<std::vector<T>>();
+            if (first != Empty) more->push_back(first);
+        }
+        return *more;
+    }
+
+    void push_back(T value) {
+        if (!more && first == Empty && value != Empty) first = value;
+        else expand().push_back(value);
+    }
+
+    void insert(T *where, T value) {
+        if (where == end()) return push_back(value);
+        const auto i = where - begin();
+        auto &v = expand();
+        v.insert(v.begin()+i, value);
+    }
+
+    void erase(T *where) {
+        if (more) more->erase(more->begin() + (where - begin()));
+        else first = Empty;
+    }
+
+    void shrink_to_fit() {
+        if (more) more->shrink_to_fit();
+    }
+};
+
+struct ScoreCache {
+    uint64_t generation = 0;
+    double idf = 0;
+    bool dense = false;
+    std::vector<float> values;
 };
 
 // The word on the left owns the sorted (right word, document) keys.
@@ -37,16 +86,18 @@ struct Term {
     const std::string *name;
     Id ordinal;
     Kind type;
-    std::vector<Posting> rows;
+    PostingList<Id, 0> rows;  // Packed frequency is always positive.
     std::unique_ptr<std::vector<Id>> wide;
-    std::vector<uint64_t> pairs;
-    std::vector<float> dense;
-    uint64_t generation = 0;
+    PostingList<uint64_t, UINT64_MAX> pairs;  // UINT32_MAX is not a valid document ID.
+    std::unique_ptr<ScoreCache> cache;
     uint64_t seen = 0;
-    double idf = 0;
     Id before = 0, after = 0;
 
     Term(Id id, Kind type) : name(nullptr), ordinal(id), type(type) {}
+
+    size_t dense_bytes() const {
+        return cache && cache->dense ? cache->values.size() * sizeof(float) : 0;
+    }
 
     void pair(Id right, Id doc, bool inserting) {
         const uint64_t value = key(right, doc);
@@ -60,61 +111,62 @@ struct Term {
 
     // Append-only fast path. Reuse change() for wide counts and promotion.
     void load(Id doc) {
-        const bool repeated = !rows.empty() && (rows.back().label >> (wide ? 0 : 8)) == doc;
+        const bool repeated = !rows.empty() && (rows.back() >> (wide ? 0 : 8)) == doc;
         if (!wide && doc <= (missing >> 8)) {
             if (!repeated) {
-                rows.push_back({(doc << 8) | 1, 0});
+                rows.push_back((doc << 8) | 1);
                 return;
             }
-            if ((rows.back().label & 255) != 255) {
-                ++rows.back().label;
+            if ((rows.back() & 255) != 255) {
+                ++rows.back();
                 return;
             }
         }
-        before = repeated ? (wide ? wide->back() : rows.back().label & 255) : 0;
+        before = repeated ? (wide ? wide->back() : rows.back() & 255) : 0;
         after = before + 1;
         change(doc);
     }
 
-    // A normal posting is eight bytes including its cached FP32 score. If
-    // either field outgrows its slot, promote only this list to full-width IDs
-    // and separate counts. No truncation and no collection-wide conversion.
+    // Pack a 24-bit document ID and an 8-bit frequency into four bytes.
+    // Promote just this list if either value outgrows its field. Allocate
+    // scores separately, on the first query that needs them.
     void change(Id doc) {
         const auto old_tf = before, tf = after;
         before = after = 0;
         if (old_tf == tf) return;
         if (!wide && (doc > (missing >> 8) || tf > 255)) {
             wide = std::make_unique<std::vector<Id>>();
+            rows.expand();  // An unpacked ID can be zero.
             wide->reserve(rows.size() + 1);
             for (auto &r : rows) {
-                wide->push_back(r.label & 255);
-                r.label >>= 8;
+                wide->push_back(r & 255);
+                r >>= 8;
             }
         }
         const int shift = wide ? 0 : 8;
         const Id label = wide ? doc : ((doc << 8) | tf);
-        if (!old_tf && (rows.empty() || (rows.back().label >> shift) < doc)) {
-            rows.push_back({label, 0});
+        if (!old_tf && (rows.empty() || (rows.back() >> shift) < doc)) {
+            rows.push_back(label);
             if (wide) wide->push_back(tf);
         } else {
             auto p = std::lower_bound(rows.begin(), rows.end(), doc,
-                [shift](const Posting &r, Id n) { return (r.label >> shift) < n; });
+                [shift](Id r, Id n) { return (r >> shift) < n; });
             const auto i = p - rows.begin();
-            const bool exists = p != rows.end() && (p->label >> shift) == doc;
-            if (exists != (old_tf != 0) || (exists && (wide ? (*wide)[i] : (p->label & 255)) != old_tf))
+            const bool exists = p != rows.end() && ((*p) >> shift) == doc;
+            if (exists != (old_tf != 0) || (exists && (wide ? (*wide)[i] : ((*p) & 255)) != old_tf))
                 throw std::invalid_argument("document count mismatch");
             if (!old_tf) {
-                rows.insert(p, {label, 0});
+                rows.insert(p, label);
                 if (wide) wide->insert(wide->begin() + i, tf);
             } else if (!tf) {
                 rows.erase(p);
                 if (wide) wide->erase(wide->begin() + i);
             } else {
-                p->label = label;
+                *p = label;
                 if (wide) (*wide)[i] = tf;
             }
         }
-        generation = 0;
+        if (cache) cache->generation = 0;
     }
 };
 
@@ -189,8 +241,8 @@ struct Index {
         return t;
     }
 
-    // Equivalent to _script_terms and Adjacency.expand. Generate CJK features
-    // without allocating an intermediate Python string for each character pair.
+    // Generate CJK features without allocating an intermediate Python
+    // string for each character pair.
     template<class Emit>
     Id walk(PyObject *runs, bool searching, bool insert, Emit emit) {
         if (runs == Py_None) return missing;
@@ -297,7 +349,7 @@ struct Index {
         for (auto t : touched) {
             t->change(doc);
             if (t->rows.empty()) {
-                dense_bytes -= t->dense.size() * sizeof(float);
+                dense_bytes -= t->dense_bytes();
                 terms.erase(terms.find(*t->name));
             }
         }
@@ -419,9 +471,10 @@ struct Index {
         std::vector<uint64_t> scratch;
         for (auto &item : terms) {
             auto &t = item.second;
-            if (!t.pairs.empty()) {
-                sort_pairs(t.pairs, scratch);
-                t.pairs.erase(std::unique(t.pairs.begin(), t.pairs.end()), t.pairs.end());
+            if (t.pairs.size() > 1) {
+                auto &pairs = t.pairs.expand();
+                sort_pairs(pairs, scratch);
+                pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
             }
         }
         std::vector<Slot>().swap(characters);
@@ -431,11 +484,13 @@ struct Index {
     }
 
     void refresh(Term &t) {
-        if (t.generation == generation) return;
+        if (!t.cache) t.cache = std::make_unique<ScoreCache>();
+        auto &cache = *t.cache;
+        if (cache.generation == generation) return;
         const size_t df = t.rows.size();
         const double avg = total ? static_cast<double>(total) / live : 1.;
         const double raw = std::log((live - df + .5) / (df + .5));
-        t.idf = std::max(1e-6, raw);
+        cache.idf = std::max(1e-6, raw);
         double idf = raw > 0 ? raw : 1e-6, k = 1.2, b = .75;
         // Same order of operations and FP32 rounding as evidence_weights.parameters
         // and ImpactIndex.build. The pair bonus uses the original IDF.
@@ -446,23 +501,27 @@ struct Index {
             case Kind::Pair: break;
         }
         const auto n = lengths.size();
-        dense_bytes -= t.dense.size() * sizeof(float);
-        if (df * 2 >= n && n <= (dense_limit - dense_bytes) / sizeof(float)) {
-            t.dense.assign(n, 0.f);
-            dense_bytes += n * sizeof(float);
+        // Dense lists use a single array addressed by document ID. Sparse
+        // lists have one score per posting. Reuse either one across queries.
+        const auto other_dense = dense_bytes - t.dense_bytes();
+        const bool dense = df * 2 >= n && n <= (dense_limit - other_dense) / sizeof(float);
+        const size_t len = dense ? n : df;
+        if (cache.dense != dense) {
+            std::vector<float>(len).swap(cache.values);
         } else {
-            std::vector<float>().swap(t.dense);
+            cache.values.assign(len, 0.f);
         }
+        cache.dense = dense;
+        dense_bytes = other_dense + t.dense_bytes();
         const auto shift = t.wide ? 0 : 8;
         for (size_t j = 0; j < df; ++j) {
-            auto &p = t.rows[j];
-            const Id doc = p.label >> shift;
-            const Id freq = t.wide ? (*t.wide)[j] : p.label & 255;
+            const Id p = t.rows[j];
+            const Id doc = p >> shift;
+            const Id freq = t.wide ? (*t.wide)[j] : p & 255;
             const double norm = k * (1 - b + b * lengths[doc] / avg);
-            p.score = static_cast<float>(idf * ((freq * (k + 1)) / (freq + norm)));
-            if (!t.dense.empty()) t.dense[doc] = p.score;
+            cache.values[dense ? doc : j] = static_cast<float>(idf * ((freq * (k + 1)) / (freq + norm)));
         }
-        t.generation = generation;
+        cache.generation = generation;
     }
 
     std::vector<Hit> rank(PyObject *features, size_t k) {
@@ -487,16 +546,15 @@ struct Index {
             }
         });
         if (selected.empty()) return {};
-        // A rare word or identifier can match a single passage in a large
-        // collection. Its postings already have final scores in document
-        // order. Skip both the zero-fill and the scan in this case.
-        if (selected.size() == 1 && bonus.empty() &&
-            selected[0]->rows.size() <= lengths.size() / 32) {
+        // A single selective term already has final scores in document order.
+        const size_t sparse_limit = lengths.size() / 32;
+        if (selected.size() == 1 && bonus.empty() && selected[0]->rows.size() <= sparse_limit) {
             const auto &t = *selected[0];
             const auto shift = t.wide ? 0 : 8;
             std::vector<Hit> hits;
             hits.reserve(t.rows.size());
-            for (const auto &p : t.rows) hits.push_back({p.label >> shift, p.score});
+            size_t j = 0;
+            for (const auto p : t.rows) hits.push_back({p >> shift, t.cache->values[j++]});
             k = std::min(k, hits.size());
             std::partial_sort(hits.begin(), hits.begin() + k, hits.end(), better);
             hits.resize(k);
@@ -506,38 +564,40 @@ struct Index {
         // A previous broad query can leave arbitrary scores in this buffer.
         size_t postings = 0;
         for (auto *t : selected) postings += t->rows.size();
-        const bool sparse = postings <= lengths.size() / 128;
+        const bool sparse = postings <= sparse_limit;
         std::vector<Id> candidates;
         if (sparse) {
             scores.resize(lengths.size());
             candidates.reserve(postings);
             for (auto *t : selected) {
                 const auto shift = t->wide ? 0 : 8;
-                for (const auto &p : t->rows) scores[p.label >> shift] = 0.;
+                for (const auto &p : t->rows) scores[p >> shift] = 0.;
             }
             for (auto *t : selected) {
                 const auto shift = t->wide ? 0 : 8;
-                for (const auto &p : t->rows) {
-                    const Id doc = p.label >> shift;
+                size_t j = 0;
+                for (const auto p : t->rows) {
+                    const Id doc = p >> shift;
                     // Every term contribution is positive, including common terms.
                     if (scores[doc] == 0.) candidates.push_back(doc);
-                    scores[doc] += p.score;
+                    scores[doc] += t->cache->values[j++];
                 }
             }
         } else {
             scores.assign(lengths.size(), 0.);
             for (auto *t : selected) {
-                if (!t->dense.empty()) {
-                    for (size_t j = 0; j < scores.size(); ++j) scores[j] += t->dense[j];
+                if (t->cache->dense) {
+                    for (size_t j = 0; j < scores.size(); ++j) scores[j] += t->cache->values[j];
                 } else {
                     const auto shift = t->wide ? 0 : 8;
-                    for (const auto &p : t->rows) scores[p.label >> shift] += p.score;
+                    size_t j = 0;
+                    for (const auto p : t->rows) scores[p >> shift] += t->cache->values[j++];
                 }
             }
         }
         for (auto [a, b] : bonus) {
             const auto &list = a->pairs;
-            const double value = .375 * (a->idf + b->idf);
+            const double value = .375 * (a->cache->idf + b->cache->idf);
             auto it = std::lower_bound(list.begin(), list.end(), key(b->ordinal, 0));
             for (; it != list.end() && (*it >> 32) == b->ordinal; ++it)
                 scores[static_cast<Id>(*it)] += value;
@@ -661,7 +721,7 @@ static PyObject *trim(PyObject *, PyObject *obj) {
             auto &term = entry.second;
             term.rows.shrink_to_fit();
             term.pairs.shrink_to_fit();
-            term.dense.shrink_to_fit();
+            if (term.cache) term.cache->values.shrink_to_fit();
             if (term.wide) term.wide->shrink_to_fit();
         }
         ++idx->generation;

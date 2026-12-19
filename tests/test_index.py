@@ -339,7 +339,7 @@ class IndexTests(unittest.TestCase):
         with self.assertRaises(sqlite3.Error):
             self.idx.vacuum()
         self.assertEqual(self.idx.search(texts[1])[0][0], 1)
-        self.idx._db.set_authorizer(None)
+        self.idx.open()  # A fresh connection clears the test authorizer on Python 3.10 too.
         self.idx.vacuum()
         self.assertLess(self.idx.index_bytes, before)
         self.idx.open()
