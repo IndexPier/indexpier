@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Embedded full-text search with a C++ ranking core</strong></p>
 <p align="center">
-  <a href="./README.ko.md">한국어</a> · <a href="./docs/guide.md">Guide</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.md">Benchmarks</a> · <a href="./CONTRIBUTING.md">Contribute</a>
+  <a href="./README.ko.md">한국어</a> · <a href="./docs/guide.md">Guide</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/main/research/mapped-release.md">Benchmarks</a> · <a href="./CONTRIBUTING.md">Contribute</a>
 </p>
 
 Search notes, documentation and source code on your own machine. Python
@@ -67,39 +67,58 @@ Keep the original texts in your application. Use `replace`, `append` or
 - **Editable.** Run `indexpier index examples/notes` again after edits.
   A search opens the full inverted index in memory. Use `--stdin` to run
   several queries in one process.
-- **Read-only.** Export a fixed version with `freeze`. A reader loads the
-  lists of matching document IDs as it needs them. Export to a new file
-  when you want to include changes.
+- **SQLite.** Run `freeze` to save a fixed version. This default reader
+  loads matching document lists into a cache as needed.
+- **Mapped.** Use `--format mapped` to read the lists directly from a file.
+  The operating system manages the file pages.
+- **Compact.** Use `--format compact` to compress long lists of adjacent
+  words. This saves space compared with `mapped` when the text has many
+  word pairs. SQLite can still produce a smaller file.
 
 ```sh
 indexpier freeze .indexpier/v1.sqlite
-printf 'retry\n東京\n' | indexpier search --snapshot .indexpier/v1.sqlite --stdin
+indexpier freeze .indexpier/notes.ipr --format compact
+printf 'retry\n東京\n' | indexpier search --snapshot .indexpier/notes.ipr --stdin
+indexpier dashboard --snapshot .indexpier/notes.ipr
 ```
 
 The default index directory is `.indexpier`. Use a separate `--db` directory
 for each source folder. Keep index files private. CLI exports include the
-original folder path and text previews.
+original folder path and text previews. Open only trusted files. To include
+edits, export a new file. Never write to a file while a reader has it open.
 
-**Memory and time for one million passages**
+**Search time and memory in 0.1.0a5**
 
-<p align="center">
-  <img src="./docs/figures/cli.svg" alt="Peak RSS and elapsed time. Index 71.5 MB in 7.58 s. Export 517.8 MB in 4.24 s. Editable search 490.4 MB in 1.31 s. Read-only search 77.1 MB in 0.20 s.">
-</p>
+We checked the ranked IDs and scores for **38,536 queries** on eight
+public collections. Each reader matched the reference on its platform.
+Changing readers kept the same passages for the AI prompt.
 
-IndexPier 0.1.0a4 on one Apple M4. We used 1,000 generated files and ran
-each command four times. The chart shows the median peak resident memory
-(RSS) and median elapsed time. Each search command ran **768 queries**
-in one process. Times include startup and output.
+- **One million generated log entries on an Apple M4.** From process
+  launch to the first result, the editable reader took 873 ms. The compact
+  reader took 51 ms. Peak resident memory during search was 373 MiB and
+  64 MiB respectively. The compact file took 116 MiB on disk. The SQLite
+  snapshot took 58 MiB.
+- **Repeated queries on macOS.** With the eight public indexes open, a
+  warm pass took 0.683 s for editable search, 1.707 s for mapped, 1.752 s
+  for compact and 2.004 s for SQLite.
+- **A Linux VM with a memory limit per process group.** At 32 MiB, compact
+  took 3.33 s for the same warm pass. Mapped took 6.60 s. At 64 MiB,
+  mapped took 2.05 s and compact took 2.20 s.
 
-Peak RSS was **490.4 MB** for editable search and **77.1 MB** for read-only
-search. Exporting the read-only file took **517.8 MB**. For frequent edits,
-keep a Python reader open to avoid repeated startup.
-
-<a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/cli.csv">Command data</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.md">Method and comparisons with Lucene, Tantivy and SQLite FTS5</a>
-(require access to the benchmark repository).
+Times are medians of three rounds. Each collection used a separate process.
+The log test used 768 queries per run. Peak memory is the highest process
+RSS across the runs. It excludes export. Exporting the million-entry
+compact file from an open index took 0.40 s and peaked at 404 MiB in one run.
+See the <a href="https://github.com/IndexPier/indexpier-bench/blob/main/research/mapped-release.md">test procedure and results</a>
+in IndexPier Bench.
 
 ---
 
-**Private alpha.** Install from this checkout. There is no registry release
-or open-source license yet. See the <a href="./docs/guide.md">user guide</a>
-for supported files, updates, storage limits and recovery.
+**MIT license · Alpha release**
+
+Use a checkout or the
+<a href="https://github.com/IndexPier/indexpier/releases/tag/v0.1.0a5">GitHub prerelease</a>.
+For a source install in a virtual environment, run
+`python -m pip install https://github.com/IndexPier/indexpier/releases/download/v0.1.0a5/indexpier-0.1.0a5.tar.gz`.
+See the <a href="./docs/guide.md">user guide</a> for supported files
+and recovery. See <a href="./LICENSE">LICENSE</a> for the MIT terms.

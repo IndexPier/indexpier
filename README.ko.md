@@ -4,7 +4,7 @@
 
 <p align="center"><strong>C++로 검색 순위를 계산하는 내장형 전문 검색엔진</strong></p>
 <p align="center">
-  <a href="./README.md">English</a> · <a href="./docs/guide.ko.md">사용 가이드</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.ko.md">벤치마크</a> · <a href="./CONTRIBUTING.md">기여 방법</a>
+  <a href="./README.md">English</a> · <a href="./docs/guide.ko.md">사용 가이드</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/main/research/mapped-release.md">벤치마크</a> · <a href="./CONTRIBUTING.md">기여 방법</a>
 </p>
 
 내 컴퓨터에 있는 메모, 문서, 소스 코드를 검색합니다. Python이 검색어를 분석하고
@@ -66,38 +66,57 @@ with TemporaryDirectory() as folder, Index(folder) as index:
 - **편집용.** 파일을 수정한 뒤 `indexpier index examples/notes`를 다시 실행하세요.
   검색할 때 역색인 전체를 메모리에 올립니다. `--stdin`을 쓰면 한 프로세스에서
   여러 번 검색할 수 있습니다.
-- **읽기 전용.** `freeze`로 특정 시점의 색인을 내보내세요. 검색어에 필요한 문서
-  번호 목록만 그때그때 읽습니다. 변경 사항을 반영하려면 새 파일로 내보내세요.
+- **SQLite.** `freeze`로 내보낼 때 쓰는 기본 형식입니다. 검색어에 필요한
+  문서 번호 목록을 읽어 캐시에 보관합니다.
+- **Mapped.** `--format mapped`를 쓰면 파일에서 필요한 목록을 바로 읽습니다.
+  운영체제가 파일을 메모리에 불러오고 관리합니다.
+- **Compact.** `--format compact`를 쓰면 연속해서 나오는 단어 쌍의 긴 목록을
+  압축합니다. 단어 쌍이 많으면 mapped보다 파일이 작아집니다. SQLite가
+  더 작을 수도 있습니다.
 
 ```sh
 indexpier freeze .indexpier/v1.sqlite
-printf '복구\n東京\n' | indexpier search --snapshot .indexpier/v1.sqlite --stdin
+indexpier freeze .indexpier/notes.ipr --format compact
+printf '복구\n東京\n' | indexpier search --snapshot .indexpier/notes.ipr --stdin
+indexpier dashboard --snapshot .indexpier/notes.ipr
 ```
 
 기본 색인 폴더는 `.indexpier`입니다. 원본 폴더마다 `--db`로 별도의 색인 폴더를
 지정하세요. CLI로 내보낸 파일에는 원본 폴더 경로와 미리보기가 포함됩니다.
-색인 파일은 원문처럼 보호하세요.
+색인 파일은 원문처럼 보호하세요. 신뢰할 수 있는 파일만 열고, 변경 사항은
+새 파일로 내보내세요. 검색 중인 파일을 덮어쓰면 프로세스가 종료될 수 있습니다.
 
-**문단 100만 개를 처리할 때의 메모리와 시간**
+**0.1.0a5의 검색 시간과 메모리 사용량**
 
-<p align="center">
-  <img src="./docs/figures/cli.svg" alt="최고 RSS와 경과 시간. 색인 생성 71.5MB, 7.58초. 내보내기 517.8MB, 4.24초. 편집용 검색 490.4MB, 1.31초. 읽기 전용 검색 77.1MB, 0.20초.">
-</p>
+공개 자료 8종에서 **질의 38,536개**를 검증했습니다. 각 운영체제에서 기존
+엔진과 비교한 결과 문서 번호, 순위, 점수가 모두 일치했습니다. AI에 보낼
+문단도 같아서 읽는 방식에 따른 추가 토큰 절감은 없었습니다.
 
-Apple M4 한 대에서 IndexPier 0.1.0a4로 합성 파일 1,000개를 처리했습니다.
-그래프는 각 명령을 네 번 실행해 구한 최고 메모리 사용량(RSS)과 경과 시간의
-중앙값입니다. 검색 시간은 한 프로세스에서 **검색 768건**을 처리한 전체 시간이며,
-프로세스 시작과 결과 출력도 포함합니다.
+- **Apple M4에서 합성 로그 100만 건 검색.** 프로세스 시작부터 첫 결과까지
+  편집용은 873ms, compact는 51ms가 걸렸습니다. 검색 중 최고 메모리
+  사용량은 각각 373MiB와 64MiB였습니다. 파일 크기는 compact가 116MiB,
+  SQLite 스냅샷이 58MiB였습니다.
+- **macOS에서 반복 검색.** 공개 자료 8종의 색인을 각각 열어 둔 채 한 번
+  더 검색했습니다. 편집용은 0.683초, mapped는 1.707초, compact는 1.752초,
+  SQLite는 2.004초가 걸렸습니다.
+- **Linux 가상 머신에서 메모리 제한 후 검색.** 프로세스 그룹마다 32MiB로
+  제한하면 같은 반복 검색에 compact는 3.33초, mapped는 6.60초가 걸렸습니다.
+  64MiB에서는 mapped가 2.05초, compact가 2.20초였습니다.
 
-편집용 색인으로 검색할 때 최고 RSS는 **490.4MB**, 읽기 전용 파일로 검색할 때는
-**77.1MB**였습니다. 단, 읽기 전용 파일을 만들 때는 **517.8MB**가 필요했습니다.
-자주 수정하는 앱이라면 Python에서 색인을 열어 둔 채 여러 번 검색해 시작 비용을 줄일 수 있습니다.
-
-<a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/cli.csv">명령별 측정값</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.ko.md">측정 방법과 Lucene·Tantivy·SQLite FTS5 비교</a>
-(벤치마크 저장소 접근 권한이 필요합니다.)
+시간은 세 회차의 중앙값이고 자료마다 별도 프로세스를 썼습니다. 합성 로그는
+회차마다 질의 768개를 사용했습니다. 검색 메모리는 전체 회차 중 가장 큰
+프로세스 상주 메모리(RSS)입니다. 내보내기는 따로 한 번 측정했습니다.
+열린 색인에서 합성 로그 100만 건을 compact로 내보내는 데 0.40초가 걸렸고
+최고 RSS는 404MiB였습니다. IndexPier Bench에서
+<a href="https://github.com/IndexPier/indexpier-bench/blob/main/research/mapped-release.md">측정 방법과 원본 수치</a>를 확인할 수 있습니다.
 
 ---
 
-**비공개 알파 버전입니다.** 현재는 저장소에서 직접 설치합니다. 패키지 저장소에
-배포하지 않았으며 공개용 라이선스는 아직 정하지 않았습니다. 지원 파일, 색인 갱신,
-저장 용량 제한과 복구 방법은 <a href="./docs/guide.ko.md">사용 가이드</a>에서 확인하세요.
+**MIT 라이선스 · 알파 버전**
+
+저장소 또는
+<a href="https://github.com/IndexPier/indexpier/releases/tag/v0.1.0a5">GitHub 사전 릴리스</a>에서 설치하세요.
+가상환경에서 소스 패키지를 설치하려면
+`python -m pip install https://github.com/IndexPier/indexpier/releases/download/v0.1.0a5/indexpier-0.1.0a5.tar.gz`를 실행하세요.
+지원 형식과 복구 방법은 <a href="./docs/guide.ko.md">사용 가이드</a>에,
+MIT 라이선스 전문은 <a href="./LICENSE">LICENSE</a>에 있습니다.

@@ -2,11 +2,11 @@
 <p align="center"><strong>Contributing to IndexPier · 기여 방법</strong></p>
 <p align="center"><a href="./docs/guide.md">User guide</a> · <a href="./docs/guide.ko.md">사용 가이드</a> · <a href="./docs/brand/README.md">Project artwork</a></p>
 
-IndexPier is in private alpha. These instructions are for collaborators
-who have access to this repository. You can write in English or Korean.
+IndexPier is an alpha release under the <a href="./LICENSE">MIT license</a>.
+You can write issues and pull requests in English or Korean.
 
-IndexPier는 비공개 알파 버전입니다. 저장소에 접근할 수 있는 참여자를 위한
-안내입니다. 이슈와 풀 리퀘스트는 영어 또는 한국어로 작성해 주세요.
+IndexPier는 <a href="./LICENSE">MIT 라이선스</a>로 공개한 알파 버전입니다.
+이슈와 풀 리퀘스트는 영어 또는 한국어로 작성해 주세요.
 
 **Build and test · 빌드와 테스트**
 
@@ -31,6 +31,7 @@ python -m unittest discover -s tests
 - <a href="./src/indexpier/dashboard">dashboard/</a> — Local browser interface and response times · 로컬 검색 화면과 응답 시간 측정
 - <a href="./src/indexpier/_analysis.py">_analysis.py</a> · <a href="./src/indexpier/_native.cpp">_native.cpp</a> — Terms and ranking · 검색어 분석과 순위 계산
 - <a href="./src/indexpier/index.py">index.py</a> · <a href="./src/indexpier/_snapshot.py">_snapshot.py</a> — Edits and read-only exports · 색인 변경과 읽기 전용 파일 생성
+- <a href="./src/indexpier/_mapped.hpp">_mapped.hpp</a> · <a href="./src/indexpier/_mapped_catalog.py">_mapped_catalog.py</a> — Mapped postings and file previews · 메모리 매핑 형식과 파일 미리보기
 - <a href="./tests">tests/</a> · <a href="./examples/notes">examples/notes/</a> — Tests and sample texts · 테스트와 예제 문서
 
 **Report a problem · 문제 제보**

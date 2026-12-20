@@ -1,8 +1,8 @@
 **IndexPier 사용 가이드** · <a href="../README.ko.md">처음으로</a> · <a href="./guide.md">English</a>
 
 터미널에서는 문서 폴더를 색인해 파일 경로와 줄 범위를 찾습니다. Python에서는
-직접 입력한 글을 색인해 문서 번호와 점수를 찾습니다. 두 방식 모두 단어를
-분석해 SQLite에 압축 저장합니다.
+직접 입력한 글을 색인해 문서 번호와 점수를 찾습니다. 두 방식 모두 편집용
+색인을 SQLite에 저장합니다. 특정 시점의 색인을 파일 하나로 내보낼 수도 있습니다.
 
 **파일을 검색하는 과정**
 
@@ -131,12 +131,13 @@ from tempfile import TemporaryDirectory
 from indexpier import Index, Snapshot
 
 with TemporaryDirectory() as folder:
-    path = Path(folder) / "v1.sqlite"
+    path = Path(folder) / "notes.ipr"
     with Index(folder) as index:
         index.build(["redis recovery", "release notes"])
         expected = index.search("redis")
-        index.freeze(path)
+        index.freeze(path, format="compact")
     with Snapshot(path) as reader:
+        assert reader.format == "compact"
         assert reader.search("redis") == expected
 ```
 
@@ -146,13 +147,41 @@ with TemporaryDirectory() as folder:
 - 파일 생성 중에는 편집용 색인 전체가 메모리에 올라갑니다. 두 파일을 모두
   보관한다면 디스크 용량을 합산하세요. 읽기 전용 파일은 수정할 수 없습니다.
   흔한 단어 여러 개를 처음 검색할 때 시간이 더 걸릴 수 있습니다.
-- `Snapshot(path, cache_bytes=16 << 20)`의 기본값 16MiB는 검색한 단어의
+- SQLite에서 `Snapshot(path, cache_bytes=16 << 20)`의 기본값 16MiB는 검색한 단어의
   문서 목록을 캐시에 남길 때 쓰는 목표치입니다. 프로세스는 문서 길이, 점수,
   SQLite 페이지와 임시 공간에도 메모리를 씁니다. 검색이 끝나면 오래전에
   사용한 단어부터 비웁니다. 0으로 설정하면 검색할 때마다 문서 목록을 비웁니다.
   압축 전 개별 배열의 크기는 256MiB 이하여야 합니다.
 
-**메모리 사용량과 검색 시간**
+**내보내기 형식 선택하기**
+
+`index.freeze(path)`와 `indexpier freeze FILE`의 기본 형식은 SQLite입니다.
+Python에서는 `format="mapped"` 또는 `format="compact"`로, CLI에서는
+`--format mapped` 또는 `--format compact`로 형식을 지정할 수 있습니다.
+`Snapshot`, `search`, `status`, `dashboard`는 파일 안에 기록된 형식을
+자동으로 확인합니다. 경로와 미리보기는 CLI로 내보낸 파일에만 들어갑니다.
+
+두 형식은 파일을 읽기 전용으로 메모리에 매핑합니다. 검색할 단어가 있는
+위치를 찾고 실제로 같은 단어인지 확인한 뒤 필요한 목록만 읽습니다.
+점수 배열은 검색할 때마다 재사용합니다. 운영체제가 파일 캐시를 관리하므로
+`cache_bytes` 설정은 적용되지 않습니다. 검색 결과가 있으면 점수 배열에
+문서 번호당 약 8바이트가 필요합니다. 삭제한 문서 번호도 공간을 차지합니다.
+메모리에 올라온 파일 부분과 검색 작업용 공간은 별도입니다.
+
+- **Mapped**는 단어 쌍의 목록을 정렬해 저장합니다. 색인을 자주 열고
+  파일이 메모리에 충분히 들어갈 때 시도해 보세요.
+- **Compact**는 항목이 32개 이상인 단어 쌍 목록을 최대 64개씩 나눠
+  압축합니다. 메모리가 부족할 때 디스크에서 읽는 양을 줄일 수 있습니다.
+  압축을 풀 때는 CPU를 씁니다. 단어 쌍이 적으면 두 파일 크기가 비슷합니다.
+- 두 형식은 `IPR1`으로 시작하고 경로와 미리보기를 포함해 4GiB 미만이어야
+  합니다. 이보다 크거나 이전 버전의 IndexPier에서 열어야 하면 SQLite를 쓰세요.
+
+신뢰할 수 있는 파일만 여세요. 매핑 중인 파일을 수정하거나 크기를 줄이면
+프로세스가 종료될 수 있습니다. 변경 사항은 새 파일로 내보낸 뒤 다시 여세요.
+파일이 손상됐거나 버전이 맞지 않으면 편집용 색인에서 다시 내보내세요.
+원문은 별도로 보관하세요.
+
+**이전 버전의 메모리 사용량과 검색 시간**
 
 Apple M4 한 대에서 합성 문서 100만 개를 Python API로 검색했습니다.
 측정 버전은 `aa2c849`입니다. 768건 검색 직후 프로세스 전체의 메모리 사용량(RSS)
@@ -173,6 +202,8 @@ Apple M4 한 대에서 합성 문서 100만 개를 Python API로 검색했습니
 768건을 검색할 때의 최고 RSS는 `--db`가 490.4MB, `--snapshot`이 77.1MB였습니다.
 파일 크기는 각각 274.5MB, 218.8MB였습니다.
 <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/cli.csv">명령별 측정값</a>에서 범위도 확인하세요.
+
+<img src="./figures/cli.svg" alt="IndexPier 0.1.0a4로 문단 100만 개를 처리할 때의 명령별 메모리와 경과 시간.">
 
 **파일 검색 범위**
 

@@ -1,8 +1,8 @@
 **IndexPier user guide** · <a href="../README.md">Home</a> · <a href="./guide.ko.md">한국어</a>
 
 Use the CLI to find files and line ranges in a folder. Use Python to rank
-texts that your application supplies. Both interfaces store compressed
-terms in SQLite.
+texts that your application supplies. Both interfaces store the editable
+index in SQLite. You can also export a fixed version to a single file.
 
 **How folder search works**
 
@@ -134,12 +134,13 @@ from tempfile import TemporaryDirectory
 from indexpier import Index, Snapshot
 
 with TemporaryDirectory() as folder:
-    path = Path(folder) / "v1.sqlite"
+    path = Path(folder) / "notes.ipr"
     with Index(folder) as index:
         index.build(["redis recovery", "release notes"])
         expected = index.search("redis")
-        index.freeze(path)
+        index.freeze(path, format="compact")
     with Snapshot(path) as reader:
+        assert reader.format == "compact"
         assert reader.search("redis") == expected
 ```
 
@@ -149,13 +150,42 @@ with TemporaryDirectory() as folder:
 - Budget for the full editable index during export. If you keep both files,
   add their sizes. The snapshot cannot accept edits. It can take longer
   to search many common words for the first time.
-- `Snapshot(path, cache_bytes=16 << 20)` sets a 16 MiB target for cached
+- For SQLite, `Snapshot(path, cache_bytes=16 << 20)` sets a 16 MiB target for cached
   postings. It does not limit process RAM. Each reader also needs lengths,
   scores, SQLite pages and temporary space. It evicts terms after a query.
   A value of zero drops all terms after each query. Each uncompressed
-  snapshot array must fit in 256 MiB.
+  SQLite snapshot array must fit in 256 MiB.
 
-**Memory and search time**
+**Select an export format**
+
+`index.freeze(path)` and `indexpier freeze FILE` still write SQLite by
+default. The Python API accepts `format="mapped"` and `format="compact"`.
+The CLI accepts `--format mapped` and `--format compact`. The file extension
+does not select the reader. `Snapshot`, `search`, `status` and `dashboard`
+read the file header. Only CLI exports include paths and previews.
+
+Both new formats use read-only memory mapping. The reader looks up the term,
+checks the exact key and reads the matching entries. It reuses a score buffer
+across queries. The operating system controls page caching. `cache_bytes` has
+no effect on these files. Allow space for about eight bytes per document slot
+for scores after a match, plus the mapped pages and other working memory.
+Deleted slots keep their IDs and take space.
+
+- **Mapped** stores a sorted list of word pairs. Try it when you open an
+  index frequently and the file fits in the page cache.
+- **Compact** compresses lists of at least 32 word-pair entries in blocks
+  of up to 64. It can reduce disk reads under memory pressure. Decoding
+  takes CPU time. For text with few word pairs, the sizes can be similar.
+- The new files use the `IPR1` header and must be smaller than 4 GiB,
+  including any catalog. If the export is too large, use SQLite. Older
+  versions can still use the default SQLite format.
+
+Open only files you trust. Never modify or truncate a mapped file. The
+process can stop if the file changes. After an update, use a new name and
+open a new reader. If a file is damaged or a version is unsupported,
+export it again from the editable index. Keep a copy of your source text.
+
+**Earlier memory and search measurements**
 
 On an Apple M4, we searched one million synthetic documents with the
 Python API at `aa2c849`. After 768 queries, median process RSS was 491.6 MB
@@ -175,6 +205,8 @@ version ran four times. In 0.1.0a4, `freeze` still peaked at 517.8 MB.
 For 768 queries in one CLI process, the peaks were 490.4 MB with `--db`
 and 77.1 MB with `--snapshot`. The files used 274.5 and 218.8 MB respectively.
 See the <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/cli.csv">per-command results</a>.
+
+<img src="./figures/cli.svg" alt="IndexPier 0.1.0a4 CLI memory and elapsed time on one million passages.">
 
 **File search limits**
 
