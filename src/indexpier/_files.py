@@ -1,13 +1,10 @@
 """Local file snapshots for the command line. Keep path data and postings atomic."""
 
 from contextlib import contextmanager
-from hashlib import sha256
 from itertools import groupby
 import os
 from pathlib import Path
 from typing import NamedTuple
-
-from pathspec import GitIgnoreSpec
 
 from ._snapshot import Snapshot, freeze
 from .index import BLOCK, REMOVED, Index, _unpack
@@ -49,6 +46,8 @@ def _walk(root, folder, database, rules=()):
     for name in (".gitignore", ".indexpierignore"):
         config = folder / name
         if not config.is_symlink() and config.is_file():
+            from pathspec import GitIgnoreSpec
+
             text = _read(config)
             if text is None:
                 raise ValueError(f"invalid ignore file {config}")
@@ -70,6 +69,8 @@ def _walk(root, folder, database, rules=()):
 
 
 def _passages(root, database, stats):
+    from hashlib import sha256
+
     for name, path in _walk(root, root, database):
         text = _read(path)
         if text is None:

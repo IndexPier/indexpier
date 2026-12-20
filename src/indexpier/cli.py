@@ -1,7 +1,6 @@
 """Index text files, inspect a snapshot or query it from a shell."""
 
 import argparse
-from importlib.metadata import version
 import json
 from pathlib import Path
 import sqlite3
@@ -29,9 +28,18 @@ def _print(result, as_json):
         print("  ".join(f"{key}={_display(value)}" for key, value in result.items()))
 
 
+class _Version(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        from importlib.metadata import version
+
+        print(f"{parser.prog} {version('indexpier')}")
+        parser.exit()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="indexpier", description=__doc__)
-    parser.add_argument("--version", action="version", version="%(prog)s " + version("indexpier"))
+    parser.add_argument("--version", action=_Version, nargs=0,
+                        help="show program's version number and exit")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", type=Path,
                         help="index directory (default .indexpier in the current directory)")

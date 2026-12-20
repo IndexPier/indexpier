@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from indexpier import Index
+from indexpier import Index, Snapshot
 from indexpier.index import BLOCK, zstd
 
 
@@ -52,6 +52,86 @@ class IndexTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             self.idx.replace(2, None)
         self.assertEqual(self.idx.n, BLOCK+3)
+
+    def test_uri_metacharacters_are_part_of_the_filename(self):
+        root = self.root / "서울 %2F #1 ?mode=ro&immutable=1"
+        file = root / "résumé %00 ?mode=rw #1.sqlite"
+        with Index(root) as idx:
+            idx.build(["東京 cache", "test"])
+            idx.open()
+            idx.replace(0, "서울 cache")
+            expected = idx.search("cache")
+            idx.freeze(file)
+        self.assertEqual(set(root.iterdir()), {root / "live.sqlite", file})
+        with Snapshot(file) as reader:
+            self.assertEqual(reader.search("cache"), expected)
+            with self.assertRaises(sqlite3.OperationalError):
+                reader._db.execute("DELETE FROM terms")
+
+    def test_short_word_keys_match_incremental_analysis(self):
+        # Exercise both sides of the short-word cutoff, final partial words,
+        # overlapping prefixes, multi-byte text and direct-mapped cache collisions.
+        values = ["a" * n for n in range(1, 12)] + ["é", "ééé", "𐐨", "abé"]
+        docs = [f"{w} {w} x" for w in values] + [" ".join(values)]
+        docs += [f"a{n} a{n+1} text" for n in range(1050)]
+        self.idx.build(docs)
+        with Index(self.root / "by-row", "cjk") as changed:
+            changed.build([""] * len(docs))
+            changed.apply(dict(enumerate(docs)))
+            for q in values + docs:
+                self.assertEqual(self.idx.search(q), changed.search(q), q)
+
+    def test_neighbor_doc_width_and_uniform_edits(self):
+        # Same right-hand term, then a different one, then an ID above 16 bits.
+        self.idx.build(["red fox red fox", "red fox"] + [""] * (65535 - 2))
+        self.idx.replace(1, "red bird")
+        self.assertEqual(self.idx.append("red fox"), 65535)
+        self.assertEqual(self.idx.append("red fox"), 65536)
+        self.assertEqual(self.idx.append("fox red"), 65537)
+        hits = dict(self.idx.search("red fox"))
+        self.assertEqual(hits[65535], hits[65536])
+        self.assertGreater(hits[65536], hits[65537])
+        self.idx.delete(65535)
+        self.idx.replace(65536, "red bird")
+        self.idx.compact(vacuum=False)
+        self.assertNotIn(65535, dict(self.idx.search("red")))
+        scores = dict(self.idx.search("red bird"))
+        self.assertEqual(scores[1], scores[65536])
+        for q in ("red fox", "fox red", "red bird"):
+            before = self.idx.search(q)
+            self.idx.open()
+            self.assertEqual(before, self.idx.search(q))
+
+    def test_wide_neighbor_ordinal_and_snapshot(self):
+        self.idx.build(["red fox", "red bird", " ".join(f"id{i}" for i in range(65536))])
+        self.idx.apply({}, additions=["red cat", "cat red"])
+        scores = dict(self.idx.search("red cat"))
+        self.assertGreater(scores[3], scores[4])
+        self.idx.open()
+        self.assertEqual(dict(self.idx.search("red cat")), scores)
+        target = self.root / "wide.sqlite"
+        self.idx.freeze(target)
+        with Snapshot(target) as snapshot:
+            for q in ("red fox", "red bird", "red cat", "id65534 id65535"):
+                self.assertEqual(snapshot.search(q), self.idx.search(q))
+
+    def test_consecutive_neighbors_survive_gaps_edits_and_export(self):
+        docs = ["fox red"] + ["red fox"] * (2 * BLOCK)
+        self.idx.build(docs)
+        self.idx.append("red fox")
+        docs.append("red fox")
+        target = self.root / "run.sqlite"
+        self.idx.freeze(target)
+        with Snapshot(target) as frozen:
+            hits = frozen.search("red fox", len(docs))
+            self.assertEqual(hits, self.idx.search("red fox", len(docs)))
+            self.assertEqual([i for i, _ in hits], [*range(1, len(docs)), 0])
+        for i, text in ((BLOCK, "fox red"), (0, "red fox"), (2, "red bird")):
+            self.idx.replace(i, text)
+            docs[i] = text
+            self.compare(docs, ["red fox", "fox red", "red bird"])
+        self.idx.open()
+        self.compare(docs, ["red fox", "fox red", "red bird"])
 
     def test_order_frequency_length_and_collection_changes(self):
         docs = ["red fox red fox", "red", "red", "red fox", "a b", "a 中 b",

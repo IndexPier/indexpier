@@ -25,6 +25,15 @@ FORMAT = f"indexpier-runs-1-{BLOCK}"
 REMOVED = b"\0"  # Empty bytes represent a live document with no tokens.
 
 
+def _sqlite_uri(path):
+    # Both callers supply an absolute path. Escape SQLite URI delimiters in
+    # the filename before adding the mode. On Python 3.14, Path.as_uri()
+    # imports the network request stack even for a local file.
+    if path.drive:
+        return path.as_uri()
+    return "file://" + str(path).replace("%", "%25").replace("?", "%3F").replace("#", "%23")
+
+
 def _check_codec(codec):
     if codec not in ("zlib", "zstd"):
         raise ValueError("unknown block codec")
@@ -121,7 +130,7 @@ class Index:
 
     def _connect(self, create):
         self.close()
-        uri = self.path.resolve().as_uri() + ("?mode=rwc" if create else "?mode=rw")
+        uri = _sqlite_uri(self.path.resolve()) + ("?mode=rwc" if create else "?mode=rw")
         self._db = sqlite3.connect(uri, uri=True, isolation_level=None)
         self._owner = get_ident()
         if create:

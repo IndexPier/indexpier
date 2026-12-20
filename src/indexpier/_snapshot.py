@@ -4,13 +4,12 @@ from contextlib import closing
 import os
 from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 from threading import get_ident
 import zlib
 
 from . import _native
 from ._analysis import Analyzer
-from .index import Hit
+from .index import Hit, _sqlite_uri
 
 FORMAT = "indexpier-snapshot-1"
 MAX_ARRAY = 256 << 20
@@ -43,6 +42,8 @@ def _unpack(blob):
 
 def freeze(index, target, *, before_commit=None):
     """Publish one complete file. Never replace a path or follow a final symlink."""
+    from tempfile import TemporaryDirectory
+
     index._maintenance_db()
     dest = Path(target).absolute()
     if os.path.lexists(dest):
@@ -88,7 +89,7 @@ class Snapshot:
             raise ValueError("cache_bytes must be a non-negative integer")
         self.path = Path(path).resolve()
         self._owner = get_ident()
-        self._db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, isolation_level=None)
+        self._db = sqlite3.connect(_sqlite_uri(self.path) + "?mode=ro", uri=True, isolation_level=None)
         try:
             self._db.execute("PRAGMA trusted_schema=OFF")
             self._db.execute("BEGIN")

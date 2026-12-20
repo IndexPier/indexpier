@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -22,50 +23,66 @@ constexpr Id missing = std::numeric_limits<Id>::max();
 constexpr size_t dense_limit = 16 * 1024 * 1024;
 constexpr char capsule[] = "indexpier._native.Index";
 
-// Most identifier terms can live entirely inside the hash table. Allocate a
-// vector only when a second item arrives. Empty is reserved for the inline
-// representation. In vector mode all values (including document 0) are valid.
-template<class T, T Empty>
-class PostingList {
-    T first = Empty;
-    std::unique_ptr<std::vector<T>> more;
+// There is at most one row per document. Keep a single row inline,
+// including an unpacked document ID of zero. Larger lists own the array
+// directly, so the append loop can read its length without another pointer.
+class Rows {
+    std::unique_ptr<Id[]> data;
+    Id count = 0, first_or_capacity = 0;
+
+    void reserve(Id capacity) {
+        auto next = std::unique_ptr<Id[]>(new Id[capacity]);
+        std::copy_n(begin(), count, next.get());
+        data = std::move(next);
+        first_or_capacity = capacity;
+    }
+
 public:
-    size_t size() const { return more ? more->size() : size_t(first != Empty); }
-    bool empty() const { return !size(); }
-    T *begin() { return more && !more->empty() ? more->data() : &first; }
-    const T *begin() const { return more && !more->empty() ? more->data() : &first; }
-    T *end() { return begin() + size(); }
-    const T *end() const { return begin() + size(); }
-    T &operator[](size_t i) { return begin()[i]; }
-    T &back() { return *(end() - 1); }
+    using value_type = Id;
+    size_t size() const { return count; }
+    bool empty() const { return !count; }
+    Id *begin() { return data ? data.get() : &first_or_capacity; }
+    const Id *begin() const { return data ? data.get() : &first_or_capacity; }
+    Id *end() { return begin() + count; }
+    const Id *end() const { return begin() + count; }
+    Id &operator[](size_t i) { return begin()[i]; }
+    Id &back() { return begin()[count - 1]; }
 
-    std::vector<T> &expand() {
-        if (!more) {
-            more = std::make_unique<std::vector<T>>();
-            if (first != Empty) more->push_back(first);
+    void resize(size_t n) {
+        if (n > missing) throw std::overflow_error("too many postings");
+        if (n > (data ? first_or_capacity : 1)) reserve(static_cast<Id>(n));
+        count = static_cast<Id>(n);
+    }
+
+    void push_back(Id value) {
+        if (count == (data ? first_or_capacity : 1)) {
+            if (count == missing) throw std::overflow_error("too many postings");
+            const Id next = count <= missing / 2 ? count * 2 : missing;
+            reserve(std::max<Id>(4, next));
         }
-        return *more;
+        begin()[count++] = value;
     }
 
-    void push_back(T value) {
-        if (!more && first == Empty && value != Empty) first = value;
-        else expand().push_back(value);
+    void insert(Id *where, Id value) {
+        auto i = where - begin();
+        push_back(value);
+        auto p = begin() + i;
+        std::move_backward(p, end() - 1, end());
+        *p = value;
     }
 
-    void insert(T *where, T value) {
-        if (where == end()) return push_back(value);
-        const auto i = where - begin();
-        auto &v = expand();
-        v.insert(v.begin()+i, value);
-    }
-
-    void erase(T *where) {
-        if (more) more->erase(more->begin() + (where - begin()));
-        else first = Empty;
+    void erase(Id *where) {
+        std::move(where + 1, end(), where);
+        --count;
     }
 
     void shrink_to_fit() {
-        if (more) more->shrink_to_fit();
+        if (!data || count == first_or_capacity) return;
+        if (count > 1) reserve(count);
+        else {
+            first_or_capacity = count ? data[0] : 0;
+            data.reset();
+        }
     }
 };
 
@@ -84,15 +101,207 @@ static uint64_t key(Id word, Id doc) {
     return (uint64_t{word} << 32) | doc;
 }
 
+// Keep the first edge inline, even when its endpoints need 32 bits.
+// Most lists fit two 16-bit fields. A constant right-hand term only
+// needs document IDs. Promote just one list if either property changes.
+class Neighbors {
+    struct Uniform {
+        // Repeated phrases in consecutive documents need only [start, stop).
+        // Materialize the IDs on the first gap or an edit inside the range.
+        Id right, start, stop;
+        std::vector<Id> docs;
+
+        Uniform(Id word, Id first, Id next) : right(word), start(first), stop(first + 1) {
+            append(next);
+        }
+        size_t size() const { return docs.empty() ? stop - start : docs.size(); }
+        Id back() const { return docs.empty() ? stop - 1 : docs.back(); }
+
+        template<class Emit>
+        void each(Emit emit) const {
+            if (docs.empty()) {
+                for (Id i = start; i < stop; ++i) emit(i);
+            } else {
+                for (Id i : docs) emit(i);
+            }
+        }
+        void expand() {
+            if (!docs.empty()) return;
+            docs.reserve(size() + 1);
+            for (Id i = start; i < stop; ++i) docs.push_back(i);
+        }
+        void append(Id doc) {
+            if (doc == back()) return;
+            if (docs.empty() && doc == stop) ++stop;
+            else {
+                expand();
+                docs.push_back(doc);
+            }
+        }
+    };
+    using Small = std::vector<Id>;
+    using Large = std::vector<uint64_t>;
+    using Storage = std::variant<Uniform, Small, Large>;
+    uint64_t first = UINT64_MAX;  // Used only when many is null. Neither ID can be missing.
+    std::unique_ptr<Storage> many;
+
+    static bool fits(Id right, Id doc) { return (right | doc) <= UINT16_MAX; }
+    static uint64_t unpack(Id x) { return key(x >> 16, x & UINT16_MAX); }
+
+    void promote_uniform(Uniform &u, Id right, Id doc) {
+        if (fits(right, doc) && fits(u.right, u.back())) {
+            u.expand();
+            for (auto &id : u.docs) id |= u.right << 16;
+            auto values = std::move(u.docs);
+            many->emplace<Small>(std::move(values));
+        } else {
+            widen();
+        }
+    }
+
+public:
+    size_t size() const {
+        if (!many) return first != UINT64_MAX;
+        if (auto *u = std::get_if<Uniform>(many.get())) return u->size();
+        if (auto *small = std::get_if<Small>(many.get())) return small->size();
+        return std::get<Large>(*many).size();
+    }
+    bool empty() const { return !size(); }
+    void shrink_to_fit() {
+        if (!many) return;
+        if (auto *u = std::get_if<Uniform>(many.get())) u->docs.shrink_to_fit();
+        else if (auto *small = std::get_if<Small>(many.get())) small->shrink_to_fit();
+        else std::get<Large>(*many).shrink_to_fit();
+    }
+
+    Large &widen() {
+        if (!many) {
+            many = std::make_unique<Storage>(std::in_place_type<Large>);
+            if (first != UINT64_MAX) std::get<Large>(*many).push_back(first);
+        }
+        if (auto *large = std::get_if<Large>(many.get())) return *large;
+        Large values;
+        values.reserve(2 * size());
+        if (auto *u = std::get_if<Uniform>(many.get())) {
+            u->each([&](Id i) { values.push_back(key(u->right, i)); });
+        } else {
+            for (Id x : std::get<Small>(*many)) values.push_back(unpack(x));
+        }
+        return many->emplace<Large>(std::move(values));
+    }
+
+    void append(Id right, Id doc) {
+        if (!many) {
+            if (first == UINT64_MAX) {
+                first = key(right, doc);
+                return;
+            }
+            auto old = static_cast<Id>(first >> 32), id = static_cast<Id>(first);
+            if (old == right) {
+                if (id != doc)
+                    many = std::make_unique<Storage>(std::in_place_type<Uniform>, right, id, doc);
+            } else if (fits(right, doc) && fits(old, id)) {
+                many = std::make_unique<Storage>(Small{(old << 16) | id, (right << 16) | doc});
+            } else {
+                many = std::make_unique<Storage>(Large{first, key(right, doc)});
+            }
+            return;
+        }
+        if (auto *u = std::get_if<Uniform>(many.get())) {
+            if (u->right == right) {
+                u->append(doc);
+                return;
+            }
+            promote_uniform(*u, right, doc);
+        }
+        auto *small = std::get_if<Small>(many.get());
+        if (small && fits(right, doc)) small->push_back((right << 16) | doc);
+        else widen().push_back(key(right, doc));
+    }
+
+    void change(Id right, Id doc, bool inserting) {
+        auto update = [inserting](auto &v, auto value) {
+            auto p = std::lower_bound(v.begin(), v.end(), value);
+            if (p != v.end() && *p == value) {
+                if (!inserting) v.erase(p);
+            } else if (inserting) {
+                v.insert(p, value);
+            }
+        };
+        if (!many) {
+            auto value = key(right, doc);
+            if (first == value) {
+                if (!inserting) first = UINT64_MAX;
+            } else if (inserting) {
+                // An edit may insert before the existing key. Start the
+                // two-element list in sorted order, just as a bulk load does.
+                if (first != UINT64_MAX && value < first) std::swap(first, value);
+                append(static_cast<Id>(value >> 32), static_cast<Id>(value));
+            }
+            return;
+        }
+        if (auto *u = std::get_if<Uniform>(many.get())) {
+            if (u->right == right) {
+                if (inserting && doc > u->back()) return u->append(doc);
+                u->expand();
+                update(u->docs, doc);
+                if (u->docs.empty()) { first = UINT64_MAX; many.reset(); }
+                return;
+            }
+            promote_uniform(*u, right, doc);
+        }
+        auto *small = std::get_if<Small>(many.get());
+        if (small && fits(right, doc)) update(*small, (right << 16) | doc);
+        else update(widen(), key(right, doc));
+    }
+
+    template<class Sort>
+    void finish(Sort sort) {
+        if (!many) return;
+        if (auto *small = std::get_if<Small>(many.get())) sort(*small);
+        else if (auto *large = std::get_if<Large>(many.get())) sort(*large);
+    }
+
+    template<class Emit>
+    void matches(Id right, Emit emit) const {
+        if (!many) {
+            if ((first >> 32) == right) emit(static_cast<Id>(first));
+        } else if (auto *u = std::get_if<Uniform>(many.get())) {
+            if (right == u->right) u->each(emit);
+        } else if (auto *small = std::get_if<Small>(many.get())) {
+            if (right > UINT16_MAX) return;
+            auto p = std::lower_bound(small->begin(), small->end(), right << 16);
+            for (; p != small->end() && (*p >> 16) == right; ++p) emit(*p & UINT16_MAX);
+        } else {
+            const auto &v = std::get<Large>(*many);
+            auto p = std::lower_bound(v.begin(), v.end(), key(right, 0));
+            for (; p != v.end() && (*p >> 32) == right; ++p) emit(static_cast<Id>(*p));
+        }
+    }
+
+    const uint64_t *export_keys(std::vector<uint64_t> &buffer) const {
+        if (!many) return &first;
+        if (auto *large = std::get_if<Large>(many.get())) return large->data();
+        buffer.clear();
+        buffer.reserve(size());
+        if (auto *u = std::get_if<Uniform>(many.get())) {
+            u->each([&](Id i) { buffer.push_back(key(u->right, i)); });
+        } else {
+            for (Id x : std::get<Small>(*many)) buffer.push_back(unpack(x));
+        }
+        return buffer.data();
+    }
+};
+
 enum class Kind { Word, Hangul, Character, Pair };
 
 struct Term {
     const std::string *name;
     Id ordinal;
     Kind type;
-    PostingList<Id, 0> rows;  // Packed frequency is always positive.
+    Rows rows;
     std::unique_ptr<std::vector<Id>> wide;
-    PostingList<uint64_t, UINT64_MAX> pairs;  // UINT32_MAX is not a valid document ID.
+    Neighbors pairs;
     std::unique_ptr<ScoreCache> cache;
     uint64_t seen = 0;
     Id before = 0, after = 0;
@@ -103,19 +312,12 @@ struct Term {
         return cache && cache->dense ? cache->values.size() * sizeof(float) : 0;
     }
 
-    void pair(Id right, Id doc, bool inserting) {
-        const uint64_t value = key(right, doc);
-        auto p = std::lower_bound(pairs.begin(), pairs.end(), value);
-        if (p != pairs.end() && *p == value) {
-            if (!inserting) pairs.erase(p);
-        } else if (inserting) {
-            pairs.insert(p, value);
-        }
-    }
-
     // Append-only fast path. Reuse change() for wide counts and promotion.
     void load(Id doc) {
-        const bool repeated = !rows.empty() && (rows.back() >> (wide ? 0 : 8)) == doc;
+        // During the initial load, use the document number as the visit id.
+        // It avoids an extra random access to read the previous posting.
+        const bool repeated = seen == doc + 1;
+        seen = doc + 1;
         if (!wide && doc <= (missing >> 8)) {
             if (!repeated) {
                 rows.push_back((doc << 8) | 1);
@@ -140,7 +342,6 @@ struct Term {
         if (old_tf == tf) return;
         if (!wide && (doc > (missing >> 8) || tf > 255)) {
             wide = std::make_unique<std::vector<Id>>();
-            rows.expand();  // An unpacked ID can be zero.
             wide->reserve(rows.size() + 1);
             for (auto &r : rows) {
                 wide->push_back(r & 255);
@@ -185,13 +386,14 @@ static bool better(const Hit &a, const Hit &b) {
 
 // SQLite returns owned bytes. Copy only after checking their size. Never
 // dereference the bytes as a potentially misaligned array of IDs.
-template<class T>
-static void copy_array(PyObject *raw, std::vector<T> &out) {
+template<class Array>
+static void copy_array(PyObject *raw, Array &out) {
+    using T = typename Array::value_type;
     if (!PyBytes_CheckExact(raw) || PyBytes_GET_SIZE(raw) % sizeof(T))
         throw std::invalid_argument("invalid snapshot array");
     const size_t bytes = PyBytes_GET_SIZE(raw);
     out.resize(bytes / sizeof(T));
-    if (bytes) std::memcpy(out.data(), PyBytes_AS_STRING(raw), bytes);
+    if (bytes) std::memcpy(&out[0], PyBytes_AS_STRING(raw), bytes);
 }
 
 // Unsigned differences turn long, sorted posting runs into repeated values
@@ -199,15 +401,16 @@ static void copy_array(PyObject *raw, std::vector<T> &out) {
 // the original bits before the posting checks run.
 template<class T>
 static const char *differences(const T *data, size_t n, std::vector<T> &buffer) {
-    if (n < 2) return reinterpret_cast<const char *>(data);
+    if (!n) return "";
+    if (n == 1) return reinterpret_cast<const char *>(data);
     buffer.resize(n);
     buffer[0] = data[0];
     for (size_t j = 1; j < n; ++j) buffer[j] = data[j] - data[j-1];
     return reinterpret_cast<const char *>(buffer.data());
 }
 
-template<class T>
-static void restore(PyObject *raw, std::vector<T> &out) {
+template<class Array>
+static void restore(PyObject *raw, Array &out) {
     copy_array(raw, out);
     for (size_t i = 1; i < out.size(); ++i) out[i] += out[i-1];
 }
@@ -223,6 +426,7 @@ struct Index {
     static constexpr int cache_bits = 18;
     struct Slot { uint64_t code; Term *term; };
     std::vector<Slot> characters;
+    std::vector<Slot> short_words;
     std::vector<Term *> singles;
     std::vector<Term *> vocabulary;
     std::vector<Id> lengths;
@@ -269,7 +473,7 @@ struct Index {
         if (PyErr_Occurred()) throw PythonError{};
         if (ordinal >= missing) throw std::invalid_argument("invalid term ID");
         Term t(static_cast<Id>(ordinal), type);
-        restore(at(1), t.rows.expand());
+        restore(at(1), t.rows);
         if (!PyBytes_CheckExact(at(2))) throw std::invalid_argument("invalid frequency data");
         if (PyBytes_GET_SIZE(at(2))) {
             t.wide = std::make_unique<std::vector<Id>>();
@@ -277,7 +481,7 @@ struct Index {
         }
         t.cache = std::make_unique<ScoreCache>();
         t.cache->external_pairs = at(3) == Py_None;
-        if (!t.cache->external_pairs) read_pairs(at(3), t.pairs.expand());
+        if (!t.cache->external_pairs) read_pairs(at(3), t.pairs.widen());
         const auto n = t.rows.size();
         if (!n || n > live || (t.wide && t.wide->size() != n))
             throw std::invalid_argument("invalid posting count");
@@ -312,17 +516,28 @@ struct Index {
     }
 
     Term *find(std::string name, Kind type, bool insert) {
-        auto it = terms.find(name);
-        if (it != terms.end()) {
-            if (frozen) loaded.splice(loaded.end(), loaded, it->second.cache->position);
-            return &it->second;
+        if (!insert || next_term == missing) {
+            auto it = terms.find(name);
+            if (it != terms.end()) {
+                if (frozen) loaded.splice(loaded.end(), loaded, it->second.cache->position);
+                return &it->second;
+            }
+            if (insert) throw std::overflow_error("too many terms");
+            return lookup ? fetch(std::move(name), type) : nullptr;
         }
-        if (!insert) return lookup ? fetch(std::move(name), type) : nullptr;
+        auto [it, added] = terms.try_emplace(std::move(name), next_term, type);
+        if (!added) return &it->second;
+        auto &term = it->second;
+        term.name = &it->first;
+        ++next_term;
+        // Grow early only once the vocabulary itself is large. Use actual
+        // loaded rows, never an unchecked slot count read from disk.
         if (loading && next_term == 16384) terms.reserve(131072);
-        if (next_term == missing) throw std::overflow_error("too many terms");
-        it = terms.try_emplace(std::move(name), next_term++, type).first;
-        it->second.name = &it->first;
-        return &it->second;
+        if (loading && next_term == 262144 && lengths.size() >= 131072) {
+            terms.reserve(1u << 20);
+            terms.max_load_factor(1.25f);
+        }
+        return &term;
     }
 
     Term *word(std::string_view word, bool insert) {
@@ -331,6 +546,33 @@ struct Index {
         auto &slot = vocabulary[std::hash<std::string_view>{}(word) & (vocabulary.size()-1)];
         if (slot && *slot->name == word) return slot;
         return slot = find(std::string(word), Kind::Word, insert);
+    }
+
+    // Every word starts with 'w'. Look for a space in the next eight bytes.
+    // The first match is exact on little-endian hosts. A marker byte keeps
+    // keys distinct even when noncanonical v1 words contain zero bytes.
+    Term *load_word(std::string_view &row) {
+        if (row.size() >= 9) {
+            uint64_t bytes;
+            std::memcpy(&bytes, row.data() + 1, sizeof bytes);
+            const auto x = bytes ^ 0x2020202020202020ULL;
+            const auto spaces = (x - 0x0101010101010101ULL) & ~x & 0x8080808080808080ULL;
+            if (spaces) {
+                const unsigned n = __builtin_ctzll(spaces) / 8;
+                const auto marker = uint64_t{1} << (8*n);
+                const auto code = (bytes & (marker - 1)) | marker;
+                constexpr int bits = 15;
+                if (short_words.empty()) short_words.resize(1u << bits);
+                auto &slot = short_words[(code * 11400714819323198485ULL) >> (64 - bits)];
+                if (slot.code != code)
+                    slot = {code, find(std::string(row.data(), n + 1), Kind::Word, true)};
+                row.remove_prefix(n + 2);
+                return slot.term;
+            }
+        }
+        auto run = row.substr(0, row.find(' '));
+        row.remove_prefix(run.size() + (run.size() < row.size()));
+        return word(run, true);
     }
 
     static bool hangul(Py_UCS4 c) { return 0xac00 <= c && c <= 0xd7a3; }
@@ -428,7 +670,7 @@ struct Index {
             const auto &edge = edges[j++];
             unsigned state = edge.state;
             while (j < edges.size() && edges[j].id() == edge.id()) state |= edges[j++].state;
-            if (state != 3) edge.left->pair(edge.right, doc, state == 2);
+            if (state != 3) edge.left->pairs.change(edge.right, doc, state == 2);
         }
     }
 
@@ -443,7 +685,7 @@ struct Index {
                 left = nullptr;
             } else {
                 if (left) {
-                    if (loading) left->pairs.push_back(key(t->ordinal, doc));
+                    if (loading) left->pairs.append(t->ordinal, doc);
                     else edges.push_back({left, t->ordinal, adding ? 2u : 1u});
                 }
                 left = t;
@@ -517,11 +759,9 @@ struct Index {
                 continue;
             }
             if (row.front() == 'w') {
-                auto run = row.substr(0, row.find(' '));
-                row.remove_prefix(run.size() + (run.size() < row.size()));
-                auto *t = word(run, true);
+                auto *t = load_word(row);
                 t->load(doc);
-                if (left) left->pairs.push_back(key(t->ordinal, doc));
+                if (left) left->pairs.append(t->ordinal, doc);
                 left = t;
                 ++count;
             } else {
@@ -560,16 +800,18 @@ struct Index {
 
     // Appends are already ordered by document. Stable counting passes
     // over just the right-hand term preserve that order within each group.
-    void sort_pairs(std::vector<uint64_t> &pairs, std::vector<uint64_t> &scratch) {
-        if (pairs.size() < 2048) {
+    template<class T>
+    void sort_pairs(std::vector<T> &pairs, std::vector<T> &scratch) {
+        if (pairs.size() < 256) {
             std::sort(pairs.begin(), pairs.end());
             return;
         }
         scratch.resize(pairs.size());
         auto *src = pairs.data(), *dst = scratch.data();
-        for (unsigned shift = 0; shift < 32 && (next_term >> shift); shift += 9) {
-            size_t bins[512] = {};
-            auto bin = [shift](uint64_t x) { return (x >> (32 + shift)) & 511; };
+        constexpr unsigned bits = sizeof(T) * 4;  // The upper half is the right-hand word ID.
+        for (unsigned shift = 0; shift < bits && (next_term >> shift); shift += 8) {
+            size_t bins[256] = {};
+            auto bin = [shift](T x) { return (x >> (bits + shift)) & 255; };
             for (size_t i = 0; i < pairs.size(); ++i) ++bins[bin(src[i])];
             size_t offset = 0;
             for (auto &n : bins) {
@@ -585,18 +827,21 @@ struct Index {
 
     void finish() {
         if (!loading) throw std::invalid_argument("index already loaded");
-        std::vector<uint64_t> scratch;
+        std::vector<uint64_t> wide;
+        std::vector<Id> narrow;
         for (auto &item : terms) {
-            auto &t = item.second;
-            if (t.pairs.size() > 1) {
-                auto &pairs = t.pairs.expand();
-                sort_pairs(pairs, scratch);
+            item.second.pairs.finish([&](auto &pairs) {
+                if constexpr (sizeof(pairs[0]) == sizeof(Id)) sort_pairs(pairs, narrow);
+                else sort_pairs(pairs, wide);
                 pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
-            }
+            });
         }
         std::vector<Slot>().swap(characters);
+        std::vector<Slot>().swap(short_words);
         std::vector<Term *>().swap(singles);
         std::vector<Term *>().swap(vocabulary);
+        // Query visit IDs start above the document visit IDs from load().
+        query = lengths.size();
         loading = false;
     }
 
@@ -715,20 +960,18 @@ struct Index {
         }
         std::vector<uint64_t> block;
         for (auto [a, b] : bonus) {
-            const auto *first = a->pairs.begin(), *last = a->pairs.end();
-            if (a->cache->external_pairs) {
+            const double value = .375 * (a->cache->idf + b->cache->idf);
+            if (!a->cache->external_pairs) {
+                a->pairs.matches(b->ordinal, [&](Id doc) { scores[doc] += value; });
+            } else {
                 Owned raw(PyObject_CallFunction(lookup, "II", a->ordinal, b->ordinal), Py_DecRef);
                 if (!raw) throw PythonError{};
                 if (raw.get() == Py_None) continue;
                 read_pairs(raw.get(), block);
-                if (block.empty()) continue;
-                first = block.data();
-                last = first + block.size();
+                auto it = std::lower_bound(block.begin(), block.end(), key(b->ordinal, 0));
+                for (; it != block.end() && (*it >> 32) == b->ordinal; ++it)
+                    scores[static_cast<Id>(*it)] += value;
             }
-            const double value = .375 * (a->cache->idf + b->cache->idf);
-            auto it = std::lower_bound(first, last, key(b->ordinal, 0));
-            for (; it != last && (*it >> 32) == b->ordinal; ++it)
-                scores[static_cast<Id>(*it)] += value;
         }
         std::vector<Hit> best;
         k = std::min<size_t>(k, live);
@@ -913,14 +1156,14 @@ static PyObject *snapshot(PyObject *, PyObject *args) {
         std::sort(sorted.begin(), sorted.end(),
                   [](auto a, auto b) { return *a->name < *b->name; });
         std::vector<Id> rows;
-        std::vector<uint64_t> pairs;
+        std::vector<uint64_t> pairs, expanded;
         for (auto *t : sorted) {
             // A frequent word can have millions of right neighbors. Avoid
             // fetching the whole list for each word. Keep all occurrences of
             // a given right-hand word together so one lookup always suffices.
             constexpr size_t group = 256;
             const auto npairs = t->pairs.size();
-            const auto *edges = t->pairs.begin();
+            const auto *edges = t->pairs.export_keys(expanded);
             const bool split = npairs > 8192;
             if (split) {
                 for (size_t start = 0; start < npairs;) {

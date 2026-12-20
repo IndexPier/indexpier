@@ -32,6 +32,15 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(code, 0)
         return [json.loads(s) for s in output.getvalue().splitlines()]
 
+    def test_cli_version_needs_no_subcommand(self):
+        from importlib.metadata import version
+
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as exit_info:
+            main(["--version"])
+        self.assertEqual(exit_info.exception.code, 0)
+        self.assertTrue(output.getvalue().endswith(f" {version('indexpier')}\n"))
+
     def test_frozen_file_search_survives_edits_and_source_removal(self):
         f = self.folder / "notes.txt"
         f.write_text("old")
