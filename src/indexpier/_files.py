@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from itertools import groupby
 import os
 from pathlib import Path
+import stat
 from typing import NamedTuple
 
 from ._snapshot import Snapshot, freeze
@@ -27,11 +28,13 @@ class Passage(NamedTuple):
     preview: str
 
 
-def _read(path):
+def _read(path, *, directory=None):
     # Fail the scan on I/O errors. Otherwise a temporary read failure could
     # make an indexed file look like a deletion.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return None
         data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES or b"\x00" in data:
         return None

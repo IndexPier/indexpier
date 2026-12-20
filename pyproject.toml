@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "indexpier"
-version = "0.1.0a5"
+version = "0.1.0a6.dev0"
 description = "Embedded full-text search with incremental updates for local applications"
 readme = "README.md"
 license = "MIT"
@@ -20,6 +20,9 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Topic :: Text Processing :: Indexing",
 ]
+
+[project.optional-dependencies]
+ai = ["mcp>=1.26,<2", "tiktoken>=0.8,<1"]
 
 [project.urls]
 Repository = "https://github.com/IndexPier/indexpier"

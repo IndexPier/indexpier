@@ -7,22 +7,59 @@
   <a href="./README.md">English</a> · <a href="./docs/guide.ko.md">사용 가이드</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/main/research/mapped-release.md">벤치마크</a> · <a href="./CONTRIBUTING.md">기여 방법</a>
 </p>
 
-내 컴퓨터에 있는 메모, 문서, 소스 코드를 검색합니다. Python이 검색어를 분석하고
-C++17 확장 모듈이 점수를 계산해 순위를 매깁니다. 터미널과 로컬 대시보드에서는
-파일 경로와 줄 범위, 미리보기를 볼 수 있습니다. Python API로는 문서 번호와 점수를
-받습니다. 외부 서비스나 언어 모델 없이 실행됩니다.
+내 컴퓨터의 메모, 문서와 소스 코드를 검색합니다. AI에 보낼 결과의 크기를 정하면
+관련 원문에 파일 경로와 줄 번호를 붙여 돌려줍니다. Python이 검색어를 분석하고
+C++17 확장 모듈이 순위를 계산합니다. 키워드 검색에는 언어 모델이나 외부 검색
+서비스가 필요 없습니다.
 
-**예제 메모 5개로 시작하기**
+**예제 파일 20개로 시작하기**
 
-저장소를 새로 내려받은 뒤 최상위 폴더에서 실행하세요. macOS 또는 Linux에서
-리틀 엔디언 CPython 3.10 이상, Python 개발 헤더, C++17 컴파일러가 필요합니다.
+macOS 또는 Linux에서 리틀 엔디언 CPython 3.10 이상, Python 개발 헤더와
+C++17 컴파일러가 필요합니다. 대시보드의 색인 현황과 `context` 명령, MCP는
+`main`에서 사용할 수 있습니다. v0.1.0a5에는 이 기능이 없습니다.
 
 ```sh
+git clone https://github.com/IndexPier/indexpier.git
+cd indexpier
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install .
+python -m pip install '.[ai]'
+indexpier context --demo --tokens 160 "백업"
+indexpier dashboard --demo --tokens 160
+```
+
+데모는 폴더 8개에 있는 예제 파일로 임시 색인을 만듭니다. **최근 검색**에서
+**백업**을 누른 다음 **AI에 보낼 문단**을 선택하세요. 검색 결과 6개 중 원문
+3개와 경로, 줄 번호를 담은 JSON이 **129토큰**입니다. 질문과 도구 통신에
+쓰는 토큰은 제외한 수치입니다.
+
+<p align="center"><img src="./docs/figures/context.ko.png" width="806" alt="백업 검색 결과 6개 중 3개를 출처와 함께 담은 JSON이 160토큰 중 129토큰을 사용한 화면"></p>
+
+MCP 클라이언트에서도 같은 읽기 전용 검색 도구를 쓸 수 있습니다.
+<a href="./docs/guide.ko.md#agent">설정 가이드</a>에 클라이언트 설정과 폴더 연결 예시가 있습니다.
+`[ai]` 옵션은 MCP와 토큰 계산기를 설치합니다. `--tokens`를 처음 쓰면
+`o200k_base` 어휘 파일을 내려받을 수 있습니다.
+
+**색인 현황 확인하기**
+
+폴더별 파일 수와 문단 수를 확인하고 최근 검색을 다시 실행할 수 있습니다.
+응답 시간, 프로세스 메모리와 색인 크기를 그래프로 표시합니다. 최근 검색은 현재
+탭에만 남습니다. 데모는 예제 검색 6개를 실행합니다.
+
+<p align="center"><img src="./docs/figures/dashboard.ko.png" width="100%" alt="응답 시간, 프로세스 메모리와 색인 크기 추이, 폴더별 색인 현황과 최근 검색 목록"></p>
+
+대시보드는 `127.0.0.1`에서만 연결을 받습니다. 터미널 링크를 다른 사람에게
+공유하지 마세요. 종료하려면 터미널에서 `Ctrl+C`를 누르세요.
+
+**폴더 검색하기**
+
+기본 설치(`python -m pip install .`)만 해도 아래 명령을 쓸 수 있습니다.
+`--tokens`를 생략하면 `context`는 JSON을 UTF-8 기준 2,048바이트로 제한합니다.
+
+```sh
 indexpier index examples/notes
 indexpier search "복구"
+indexpier context --root examples/notes "복구"
 ```
 
 ```text
@@ -30,20 +67,10 @@ restore.md:1-2  1.2167  서울 리전의 백업을 복구합니다.
 ```
 
 <a href="./examples/notes/restore.md">restore.md</a>의 1~2번째 줄에 검색어가 있습니다.
-`1.2167`은 이번 검색에서 해당 문단이 받은 점수입니다. 같은 색인에서 `retry`,
-`東京`, `上海`, `alertas`도 검색해 보세요. 원문에 있는 단어와 문자 조합을 찾으며
-검색어를 다른 언어로 번역하지 않습니다.
-
-**브라우저에서 검색하기**
-
-`indexpier dashboard`를 실행하면 방금 만든 색인이 열립니다. 내 파일 없이
-둘러보려면 `indexpier dashboard --demo`를 실행하세요. 예제 메모 10개로
-별도의 임시 색인을 만듭니다.
-
-<p align="center"><img src="./docs/figures/dashboard.ko.png" width="100%" alt="로컬 대시보드에서 백업을 검색한 결과와 파일 경로, 줄 범위, 색인 크기, 응답 시간"></p>
-
-대시보드는 `127.0.0.1`에서만 연결을 받습니다. 터미널에 표시된 링크를 다른 사람에게
-공유하지 마세요. 종료하려면 터미널에서 `Ctrl+C`를 누르세요.
+`1.2167`은 이번 검색에서 해당 문단이 받은 점수입니다. `retry`, `東京`, `上海`,
+`alertas`도 검색해 보세요. 원문에 있는 단어와 문자 조합을 찾으며 검색어를
+번역하지 않습니다. `indexpier dashboard`는 미리보기를 보여 줍니다. 원문 발췌를
+허용하려면 `--root examples/notes`를 추가하세요.
 
 **Python에서 검색하기**
 
@@ -114,8 +141,8 @@ indexpier dashboard --snapshot .indexpier/notes.ipr
 
 **MIT 라이선스 · 알파 버전**
 
-저장소 또는
-<a href="https://github.com/IndexPier/indexpier/releases/tag/v0.1.0a5">GitHub 사전 릴리스</a>에서 설치하세요.
+이전 버전은
+<a href="https://github.com/IndexPier/indexpier/releases/tag/v0.1.0a5">GitHub 사전 릴리스</a>에서 받을 수 있습니다.
 가상환경에서 소스 패키지를 설치하려면
 `python -m pip install https://github.com/IndexPier/indexpier/releases/download/v0.1.0a5/indexpier-0.1.0a5.tar.gz`를 실행하세요.
 지원 형식과 복구 방법은 <a href="./docs/guide.ko.md">사용 가이드</a>에,

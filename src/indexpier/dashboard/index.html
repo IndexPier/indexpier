@@ -8,10 +8,20 @@
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/dashboard.css">
+  <link rel="stylesheet" href="/overview.css">
+  <script src="/overview.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="s-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="s-wave" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="s-memory" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3M9 9h6v6H9z"/></symbol>
+    <symbol id="s-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3.5"/><path d="M4 5.5v13c0 4.5 16 4.5 16 0v-13M4 12c0 4.5 16 4.5 16 0"/></symbol>
+    <symbol id="s-time" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1.5 7M12 7v5l3 2"/></symbol>
+    <symbol id="s-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="s-code" viewBox="0 0 24 24"><path d="M9 3H6v6l-3 3 3 3v6h3m6-18h3v6l3 3-3 3v6h-3"/></symbol>
+    <symbol id="s-play" viewBox="0 0 24 24"><path d="m6 4 13 8-13 8Z"/></symbol>
     <symbol id="s-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
     <symbol id="s-refresh" viewBox="0 0 24 24"><path d="M21 10a9 9 0 0 0-15-5L3 8m0-5v5h5m-5 6a9 9 0 0 0 15 5l3-3m0 5v-5h-5"/></symbol>
     <symbol id="s-file" viewBox="0 0 24 24"><path d="M5 4a2 2 0 0 1 2-2h7l5 5v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM14 2v6h5M8.5 12h7m-7 4h5"/></symbol>
@@ -24,9 +34,14 @@
     <symbol id="s-enter" viewBox="0 0 24 24"><path d="M20 5v7a2 2 0 0 1-2 2H4m5-5-5 5 5 5"/></symbol>
   </svg>
 
+  <a href="#content" class="skip sr" data-text="skip"></a>
   <header>
     <div class="wrap top">
       <div class="brand"><img src="/logo.svg" width="40" height="40" alt="">IndexPier</div>
+      <nav data-label="navigation">
+        <button id="show-overview" aria-current="page"><svg aria-hidden="true"><use href="#s-grid"/></svg><span data-text="overview"></span></button>
+        <button id="show-search"><svg aria-hidden="true"><use href="#s-search"/></svg><span data-text="search"></span></button>
+      </nav>
       <div class="tools">
         <span id="connection" role="status"></span>
         <button type="button" id="language"><svg aria-hidden="true"><use href="#s-globe"/></svg><span></span></button>
@@ -34,7 +49,75 @@
     </div>
   </header>
 
-  <main class="wrap">
+  <main class="wrap" id="content" tabindex="-1">
+    <div id="problem" role="alert" hidden></div>
+    <div class="sr" id="announcement" role="status"></div>
+    <section id="overview" aria-labelledby="overview-title">
+      <div class="intro">
+        <div>
+          <h1 id="overview-title" data-text="overviewTitle" tabindex="-1"></h1>
+          <div class="index-meta"><bdi id="source-name"></bdi><span id="source-mode"></span><span id="source-rev"></span></div>
+        </div>
+        <div class="actions">
+          <button id="reopen"><svg aria-hidden="true"><use href="#s-refresh"/></svg><span data-text="reopen"></span></button>
+          <button id="find"><svg aria-hidden="true"><use href="#s-search"/></svg><span data-text="find"></span><kbd></kbd></button>
+        </div>
+      </div>
+
+      <section class="telemetry" aria-labelledby="vitals">
+        <h2 id="vitals" class="sr" data-text="vitals"></h2>
+        <div id="plots"></div>
+        <div class="telemetry-controls">
+          <button id="measurements" aria-expanded="false" aria-controls="samples-panel"><svg aria-hidden="true"><use href="#s-next"/></svg><span data-text="readings"></span></button>
+          <span id="sampling"></span><button id="pause" data-text="pause"></button>
+        </div>
+        <div id="samples-panel" hidden>
+          <table>
+            <caption class="sr" data-text="readings"></caption>
+            <thead><tr><th scope="col" data-text="when"></th><th scope="col" data-text="latency"></th><th scope="col" data-text="rss"></th><th scope="col" data-text="disk"></th></tr></thead>
+            <tbody id="measurements-body"></tbody>
+          </table>
+        </div>
+      </section>
+      <div class="activity">
+        <section class="inventory" aria-labelledby="folder-title">
+          <div class="panel-head">
+            <h2 id="folder-title" data-text="folders"></h2>
+            <span id="folder-count"></span>
+            <label class="filter"><svg aria-hidden="true"><use href="#s-search"/></svg><input type="search" id="filter" maxlength="256" autocomplete="off" spellcheck="false" data-label="filter"></label>
+          </div>
+          <table>
+            <caption class="sr" data-text="folderHelp"></caption>
+            <thead><tr><th scope="col" data-text="folderCol"></th><th scope="col" data-text="files"></th><th scope="col" data-text="passages"></th><th scope="col" data-text="share"></th></tr></thead>
+            <tbody id="directories"></tbody>
+          </table>
+          <p id="no-folders" class="empty-note" data-text="noFolders" hidden></p>
+          <div class="panel-foot">
+            <span id="totals"></span>
+            <div class="paging">
+              <button class="icon" id="previous" data-label="previous"><svg aria-hidden="true"><use href="#s-next"/></svg></button>
+              <span id="range"></span>
+              <button class="icon" id="next" data-label="next"><svg aria-hidden="true"><use href="#s-next"/></svg></button>
+            </div>
+          </div>
+        </section>
+
+        <section class="recent" aria-labelledby="recent-title">
+          <div class="panel-head">
+            <h2 id="recent-title" data-text="recent"></h2>
+            <button id="forget" data-text="forget" disabled></button>
+          </div>
+          <ol id="recent-list"></ol>
+          <p id="no-recent" class="empty-note" data-text="noRecent"></p>
+          <div class="panel-foot">
+            <span id="recent-summary"></span>
+            <button id="run-demo" hidden><svg aria-hidden="true"><use href="#s-play"/></svg><span data-text="examplesRun"></span></button>
+            <button id="show-more" hidden data-text="more"></button>
+          </div>
+        </section>
+      </div>
+    </section>
+    <div id="explorer" hidden>
     <section class="workspace" aria-labelledby="heading">
       <h1 id="heading" data-text="title"></h1>
       <form id="search" role="search" autocomplete="off">
@@ -44,7 +127,6 @@
         <button type="submit" id="submit" disabled><span data-text="search"></span><svg aria-hidden="true"><use href="#s-enter"/></svg></button>
       </form>
       <div class="examples" hidden id="examples"><span data-text="examples"></span></div>
-      <div id="problem" role="alert" hidden></div>
       <div class="compact">
         <a href="#stats" data-text="index"></a>
         <span id="last-time"></span>
@@ -57,7 +139,15 @@
           </select>
         </label>
       </div>
-      <div class="sr" id="announcement" role="status"></div>
+      <div class="context-tools" hidden id="context-tools">
+        <button id="context-button" aria-expanded="false" aria-controls="context-panel"><svg aria-hidden="true"><use href="#s-code"/></svg><span data-text="context"></span></button>
+        <span id="context-summary"></span>
+      </div>
+      <section id="context-panel" hidden aria-labelledby="context-button">
+        <div class="between"><span id="context-cost"></span><button id="copy-context"><svg aria-hidden="true"><use href="#s-copy"/></svg><span data-text="copyContext"></span></button></div>
+        <div id="context-sources"></div>
+        <p id="context-skipped" hidden></p>
+      </section>
       <div id="empty"><svg aria-hidden="true"><use href="#s-search"/></svg><strong></strong><p></p></div>
       <ol id="hits"></ol>
       <p id="preview-note" data-text="preview" hidden></p>
@@ -98,6 +188,7 @@
         <p id="time-note" data-text="timeHelp"></p>
       </section>
     </aside>
+    </div>
   </main>
 
   <footer class="wrap">

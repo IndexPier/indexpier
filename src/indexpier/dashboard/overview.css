@@ -1,0 +1,189 @@
+/* Hallmark · macrostructure: Stat-Led · technical · IndexPier sea green
+   Local index measurements, system type and luminance-aware surfaces. */
+.skip:focus { position: fixed; z-index: 3; inset: var(--md) auto auto var(--md);
+  clip-path: none; width: auto; height: auto; padding: var(--sm); background: var(--paper) }
+.top { min-height: 4.25rem; gap: var(--xl); justify-content: flex-start }
+.brand { font-size: 1.35rem; gap: .625rem }
+.brand img { width: 2.125rem; height: 2.125rem }
+.top nav, .intro, .actions, .index-meta, .panel-head, .panel-foot, .paging, .filter,
+.telemetry-controls, #plots figcaption, .inventory th div, .context-tools {
+  display: flex; align-items: center; gap: var(--sm);
+}
+.top nav { align-self: stretch; gap: var(--lg) }
+.top nav button {
+  position: relative; color: var(--muted); padding-inline: var(--xs);
+  border-radius: 0; align-self: stretch; border: 0; font-weight: 570;
+}
+.top nav button[aria-current] { color: var(--accent); font-weight: 680 }
+.top nav button[aria-current]::after {
+  content: ""; position: absolute; inset: auto 0 0; height: 3px; background: currentColor;
+}
+.top nav svg, .actions svg, .telemetry-controls svg, #run-demo svg { width: 1rem; height: 1rem }
+.top .tools { margin-left: auto; color: var(--muted); gap: var(--md) }
+#language { color: var(--muted); font-weight: 500; font-size: var(--label) }
+#connection { font-size: var(--label) }
+
+#overview { display: grid; gap: var(--lg) }
+.intro { justify-content: space-between; gap: var(--md); flex-wrap: wrap }
+.index-meta { color: var(--muted); margin-top: var(--sm); font-size: var(--label); flex-wrap: wrap }
+.index-meta bdi { color: var(--text); font: 600 var(--label) var(--mono) }
+.index-meta span:not(:empty)::before { content: "/"; margin-inline-end: var(--sm); color: var(--rule-strong) }
+.actions button { padding: 0 var(--md); border: 1px solid var(--rule); background: var(--paper); min-height: 2.75rem }
+#find { color: var(--moon); background: var(--primary); border-color: transparent }
+#find kbd { color: var(--moon); border-color: var(--night-text); font-size: var(--fine); margin-left: var(--xs) }
+
+.telemetry, .inventory, .recent, #context-panel { border-radius: var(--panel); min-width: 0 }
+.telemetry {
+  background: var(--night); color: var(--night-text); padding: var(--lg) 0 0;
+  --focus: var(--glow); font-variant-numeric: tabular-nums;
+}
+#plots { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) }
+#plots figure { min-width: 0; margin: 0; padding-inline: clamp(1rem, 2.4vw, 2rem); color: var(--glow) }
+#plots .rss { color: var(--sky) }
+#plots .disk { color: var(--sand) }
+#plots figure + figure { border-left: 1px solid var(--night-rule) }
+#plots figcaption { font-size: .91rem; color: var(--moon); font-weight: 520 }
+#plots figcaption svg { color: var(--glow); width: 1.2rem; height: 1.2rem }
+#plots .rss figcaption svg { color: var(--sky) }
+#plots .disk figcaption svg { color: var(--sand) }
+#plots strong {
+  display: block; color: var(--moon); font: 640 clamp(1.75rem, 1.15rem + 1.7vw, 2.5rem)/1.24 var(--display);
+  font-variant-numeric: tabular-nums; letter-spacing: -.045em; margin-top: var(--sm);
+}
+#plots strong small { font: 520 1rem/1.4 var(--font); margin-left: .45rem; color: var(--night-text); letter-spacing: 0 }
+#plots figure > svg { width: 100%; height: 3.625rem; overflow: visible; margin: var(--sm) 0 }
+#plots .grid-rule { stroke: var(--chart-rule); stroke-dasharray: 3 4; stroke-width: 1 }
+#plots .series { stroke-width: 2.2; vector-effect: non-scaling-stroke }
+#plots figure > span { display: block; color: var(--night-text); font-size: var(--label) }
+.telemetry-controls { border-top: 1px solid var(--night-rule); margin-top: 1.25rem; padding: var(--xs) var(--md) }
+.telemetry-controls button, .telemetry-controls span { font-size: var(--small) }
+.telemetry-controls button { min-height: 2rem; gap: var(--xs) }
+#measurements[aria-expanded="true"] svg { transform: rotate(90deg) }
+#sampling { margin-left: auto }
+#pause { color: var(--glow); font-weight: 600 }
+#samples-panel { max-height: 16rem; overflow: auto }
+table { border-collapse: collapse; width: 100%; text-align: right; font-size: .875rem; font-variant-numeric: tabular-nums }
+th, td { padding: 0 var(--gap); height: var(--row); font-weight: 510 }
+th:first-child { text-align: left; padding-inline-start: var(--lg) }
+table tr > :last-child { padding-inline-end: var(--lg) }
+thead th { font-size: var(--small); font-weight: 550; color: var(--muted); background: var(--surface-muted); height: 2.25rem }
+tbody tr { border-top: 1px solid var(--table-rule) }
+#samples-panel thead th { position: sticky; top: 0; color: var(--moon); background: var(--night) }
+#samples-panel tbody tr { border-color: var(--night-rule) }
+#samples-panel td, #samples-panel th { height: 2.2rem; font-size: var(--small) }
+
+.activity { display: grid; grid-template-columns: minmax(0,1.47fr) minmax(0,1fr); gap: var(--lg); align-items: start }
+.inventory, .recent { background: var(--paper); border: 1px solid var(--rule); box-shadow: 0 2px 3px var(--shadow) }
+.panel-head, .panel-foot { padding-inline: var(--lg) }
+.panel-head { min-height: 4.375rem; gap: .625rem }
+.panel-head h2 { font-size: 1.04rem; letter-spacing: -.025em; font-weight: 680 }
+#folder-count { color: var(--muted); font-size: .875rem; font-variant-numeric: tabular-nums }
+#folder-count:not(:empty)::before { content: "(" }
+#folder-count:not(:empty)::after { content: ")" }
+.filter { margin-left: auto; width: min(42%, 12rem); min-height: 2.15rem; border-radius: var(--corner);
+  border: 1px solid var(--rule); padding-inline: .65rem; color: var(--muted); gap: .375rem }
+.filter svg { width: .95rem; height: .95rem }
+.filter:focus-within { outline: 2px solid var(--focus); outline-offset: 2px }
+#filter { border: 0; background: transparent; color: var(--ink); font-size: var(--label); padding: 0; width: 100%; outline: none }
+#filter::placeholder { color: var(--muted); opacity: 1 }
+.inventory th div { color: var(--ink); gap: .625rem }
+.inventory th div svg { color: var(--accent); fill: var(--wash); stroke-width: 1.6 }
+.inventory th div bdi { display: block; overflow-wrap: anywhere; max-width: 34ch; line-height: 1.25; padding-block: var(--xs) }
+.inventory td:last-child { white-space: nowrap; width: 26% }
+.inventory td:last-child span { display: inline-block; min-width: 2.5rem; font-size: var(--small); color: var(--muted) }
+meter { width: min(6rem, 55%); height: 6px; border: 0; background: var(--rule); border-radius: var(--corner); vertical-align: middle }
+meter::-webkit-meter-bar { border: 0; background: var(--rule); border-radius: var(--corner); height: 6px }
+meter::-webkit-meter-optimum-value { background: var(--meter); border-radius: var(--corner) }
+meter::-moz-meter-bar { background: var(--meter); border-radius: var(--corner) }
+.panel-foot { min-height: 3.25rem; color: var(--muted); font-size: var(--small); border-top: 1px solid var(--rule);
+  justify-content: space-between; flex-wrap: wrap; gap: var(--xs) }
+.paging { gap: var(--xs); font-variant-numeric: tabular-nums }
+.paging button { width: 1.75rem; min-height: 2rem }
+.paging svg, #recent-list button svg { width: 1rem; height: 1rem }
+#previous svg { transform: rotate(180deg) }
+#forget { margin-left: auto; margin-right: calc(-1 * var(--sm)); color: var(--muted); font-size: var(--label) }
+#run-demo, #show-more { font-size: var(--small); min-height: 2rem; color: var(--accent); gap: var(--xs) }
+#recent-list { list-style: none; padding: 0; border-top: 1px solid var(--table-rule) }
+#recent-list li + li { border-top: 1px solid var(--table-rule) }
+#recent-list button { display: grid; width: 100%; border: 0; border-radius: 0; align-items: center; gap: .625rem;
+  padding-inline: var(--lg); min-height: calc(var(--row) + 5px); grid-template-columns: auto minmax(0,1fr) auto auto auto;
+  font-size: .875rem; color: var(--ink); font-weight: 550 }
+#recent-list button:disabled { opacity: 1 }
+#recent-list bdi { overflow: hidden; text-overflow: ellipsis; text-align: start }
+#recent-list small, #recent-list svg { color: var(--muted); font-weight: 430 }
+#recent-list span { font: 500 var(--small) var(--mono); text-align: right; min-width: 5rem }
+.empty-note { padding: var(--xxl) var(--lg); text-align: center; font-size: .895rem; color: var(--muted) }
+
+.context-tools { margin-top: var(--md); gap: var(--gap); flex-wrap: wrap }
+#context-button { color: var(--accent); background: var(--wash); font-size: var(--label); padding-inline: var(--gap) }
+#context-summary, #context-cost, #context-skipped { font-size: var(--label); color: var(--muted) }
+#context-panel { padding: var(--sm) var(--md) var(--md); margin-top: var(--gap); background: var(--paper); border: 1px solid var(--rule) }
+#context-panel .between { flex-wrap: wrap }
+#copy-context { font-size: var(--label); color: var(--accent) }
+#context-sources article { padding-top: var(--gap); margin-top: var(--sm); border-top: 1px solid var(--rule) }
+#context-sources bdi { font: 580 .83rem var(--mono); color: var(--accent) }
+#context-sources p { white-space: pre-wrap; margin-top: var(--xs); font-size: .9rem }
+#context-skipped { margin-top: var(--sm) }
+
+@media (hover:hover) {
+  #find:hover { background: var(--primary-hover) }
+  .telemetry-controls button:hover, #pause:hover { color: var(--glow); background: var(--night-rule) }
+  .inventory tbody tr:hover { background: var(--selected) }
+  #context-button:hover { background: var(--selected) }
+}
+@media (max-width: 64rem) {
+  .activity { grid-template-columns: minmax(0,1fr) }
+  #recent-list button { min-height: var(--row) }
+}
+@media (max-width: 46rem) {
+  .top { flex-wrap: wrap; gap: 0; padding-top: var(--sm) }
+  .top nav { order: 3; width: 100%; min-height: 2.75rem; gap: var(--md) }
+  .top .tools { gap: var(--sm) }
+  .brand { font-size: 1.2rem }
+  #content { padding-block: var(--lg) }
+  #overview { gap: var(--md) }
+  .intro { align-items: start }
+  .actions button { font-size: var(--label); padding-inline: var(--gap) }
+  .actions { gap: var(--sm) }
+  #find kbd { display: none }
+  .telemetry { padding-top: 0 }
+  #plots { display: block }
+  #plots figure { display: grid; grid-template-columns: minmax(0,1.35fr) minmax(0,1fr); gap: var(--xs) var(--gap); padding-block: var(--md) }
+  #plots figure + figure { border: 0; border-top: 1px solid var(--night-rule) }
+  #plots figcaption { font-size: var(--label) }
+  #plots strong { margin-top: 0; font-size: 1.65rem }
+  #plots strong small { font-size: .85rem }
+  #plots figure > svg { grid-column: 2; grid-row: 1 / span 3; align-self: center; height: 2.7rem }
+  #plots figure > span { font-size: var(--small) }
+  .telemetry-controls { margin-top: 0; gap: var(--xs); padding: var(--xs) var(--sm); justify-content: space-between; flex-wrap: wrap }
+  .telemetry-controls span { margin-left: 0 }
+  #sampling { order: 3; flex-basis: 100%; text-align: center; margin-bottom: var(--sm) }
+  .panel-head, .panel-foot, #recent-list button { padding-inline: var(--md) }
+  .inventory td, .inventory th, #samples-panel th, #samples-panel td { padding-inline: var(--xs); font-size: var(--small) }
+  .inventory th:first-child, #samples-panel th:first-child { padding-left: var(--gap) }
+  .inventory tr > :last-child, #samples-panel tr > :last-child { padding-right: var(--gap) }
+  .inventory td:last-child { width: auto }
+  .inventory th div { gap: var(--xs) }
+  .inventory td:last-child span { min-width: 0 }
+  .inventory meter { display: none }
+  .panel-head { gap: var(--xs); flex-wrap: wrap; padding-block: var(--gap) }
+  .panel-head h2 { font-size: 1rem }
+  .filter { min-height: 2.375rem }
+  #filter { font-size: 1rem }
+  .filter svg { display: none }
+  #recent-list button { gap: var(--sm) }
+}
+@media (max-width: 24rem) {
+  .filter { width: 100% }
+  .filter svg { display: block }
+  .panel-head { gap: var(--sm) }
+  .panel-foot { padding-block: var(--sm) }
+  .actions button { padding-inline: var(--sm) }
+  #recent-list small { display: none }
+  #recent-list button { grid-template-columns: auto minmax(0,1fr) auto auto }
+}
+@media (forced-colors: active) {
+  #plots .series { stroke: CanvasText }
+  #plots circle { fill: CanvasText }
+  .telemetry { border: 1px solid CanvasText }
+}

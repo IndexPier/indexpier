@@ -93,7 +93,8 @@ class DashboardTests(unittest.TestCase):
 
     def test_demo_is_isolated_and_serves_only_ui_assets(self):
         self.start(demo=True)
-        for path in ("/", "/logo.svg", "/tokens.css", "/dashboard.css", "/app.js"):
+        for path in ("/", "/logo.svg", "/tokens.css", "/dashboard.css", "/app.js",
+                     "/overview.css", "/overview.js"):
             self.assertTrue(self.request(path))
         self.request("/__init__.py", expected=404)
         self.request("/api/status", expected=404)
@@ -101,6 +102,85 @@ class DashboardTests(unittest.TestCase):
         for word in ("백업", "backup", "東京", "上海", "alertas"):
             self.assertTrue(self.search(word)["hits"])
         self.assertFalse(self.db.exists())
+
+    def test_inventory_counts_direct_parents_and_finds_refreshed_index(self):
+        for i in range(8):
+            path = self.notes / f"Folder{i}"
+            path.mkdir()
+            (path / "log.txt").write_text("line\n" * 40)
+        (self.notes / "root.txt").write_text("entry")
+        sync(self.notes, self.db)
+        self.start()
+        initial = self.request("/api/status", {})
+        self.assertEqual(initial["index"]["folder_count"], 9)
+        self.assertEqual(initial["folders"]["total"], 9)
+        self.assertEqual(len(initial["folders"]["items"]), 6)
+        last = self.request("/api/folders", dict(term="", offset=6))["folders"]
+        self.assertEqual(last["items"][-1], dict(path=".", files=1, passages=1))
+        (self.notes / "Folder2" / "more.txt").write_text("archive")
+        sync(self.notes, self.db)
+        data = self.request("/api/sample", dict(term="folDER2", offset=0))
+        self.assertEqual(data["folders"]["items"], [dict(path="Folder2", files=2, passages=3)])
+        self.assertEqual(data["index"]["revision"], 2)
+        self.assertEqual(data["index"]["passages"], 18)
+        self.assertTrue(data["rss_bytes"] is None or data["rss_bytes"] > 0)
+        self.assertNotIn("folders", self.search("line"))
+        self.request("/api/context", {"query": "line"}, 403)
+        for payload in (dict(term="", offset=True), dict(term="s", offset=-1),
+                        dict(term="x"*257, offset=0), {"folder": "/"}):
+            self.request("/api/folders", payload, 400)
+
+    def test_demo_returns_same_bounded_result_as_cli(self):
+        import subprocess
+        import sys
+
+        self.start(demo=True)
+        query = "retry"
+        output = self.request("/api/context", {"query": query})
+        packet = subprocess.check_output(
+            [sys.executable, "-m", "indexpier", "context", "--demo", query], text=True).strip()
+        self.assertEqual(output["packet"], packet)
+        self.assertEqual(output["used"], len(packet.encode("utf-8")))
+        self.assertLessEqual(output["used"], output["budget"])
+        self.assertEqual(output["unit"], "bytes")
+        self.assertNotIn("root", output["index"])
+        self.assertTrue(json.loads(packet)["sources"])
+        self.request("/api/context", {"query": "retry", "path": "other.txt"}, 400)
+        self.request("/api/context", {"query": "x"}, 403, Origin="https://example.com")
+
+    def test_snapshot_inventory_ignores_deleted_slots_without_source_access(self):
+        old = self.notes / "a.txt"
+        old.write_text("obsolete")
+        folder = self.notes / "서울"
+        folder.mkdir()
+        (folder / "notes.md").write_text("백업\n" * 40)
+        sync(self.notes, self.db)
+        old.unlink()
+        sync(self.notes, self.db)
+        with reader(self.db) as index:
+            for mode in ("compact", "mapped", "sqlite"):
+                export(index, self.root / mode, format=mode)
+        self.notes.rename(self.root / "offline")
+        for mode in ("compact", "mapped", "sqlite"):
+            with self.subTest(mode=mode):
+                self.start(snapshot=self.root / mode)
+                result = self.request("/api/status", {})
+                self.assertEqual(result["folders"]["items"], [dict(path="서울", files=1, passages=2)])
+                self.assertFalse(result["index"]["context"])
+                self.request("/api/context", {"query": "백업"}, 403)
+
+    def test_context_needs_matching_root_and_rejects_stale_content(self):
+        path = self.notes / "sample.md"
+        path.write_text("backup in Seoul")
+        sync(self.notes, self.db)
+        with self.assertRaises(ValueError):
+            self.start(root=self.root)
+        self.start(root=self.notes)
+        data = self.request("/api/context", {"query": "backup"})
+        self.assertEqual(json.loads(data["packet"])["sources"][0]["text"], "backup in Seoul")
+        path.write_text("private edits")
+        result = self.request("/api/context", {"query": "backup"})
+        self.assertEqual(json.loads(result["packet"]), {"sources": [], "skipped": 1})
 
     def test_compact_snapshot_reports_its_format_without_exposing_the_root(self):
         (self.notes / "서울.txt").write_text("서울 복구", encoding="utf-8")

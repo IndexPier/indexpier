@@ -7,23 +7,59 @@
   <a href="./README.ko.md">한국어</a> · <a href="./docs/guide.md">Guide</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/main/research/mapped-release.md">Benchmarks</a> · <a href="./CONTRIBUTING.md">Contribute</a>
 </p>
 
-Search notes, documentation and source code on your own machine. Python
-prepares each query. A C++17 extension scores and ranks the matches.
-Use the CLI or local dashboard to find files and lines. Use the Python API
-to get ranked document IDs and scores. Search needs no external service or
-language model.
+Search notes, documentation and code on your machine. Give an AI agent
+the relevant lines, their file paths and a limit on the size of the result.
+Python prepares the query. A C++17 extension ranks the matches. Keyword
+search runs locally without a language model or a hosted search service.
 
-**Try it with five sample notes**
+**Try it with 20 sample files**
 
-Start in a fresh checkout on macOS or Linux. You need little-endian CPython
-3.10 or later, Python development headers and a C++17 compiler.
+Use macOS or Linux with little-endian CPython 3.10 or later, Python
+development headers and a C++17 compiler. Use `main` for the dashboard
+overview, the `context` command and MCP. The v0.1.0a5 archive predates them.
 
 ```sh
+git clone https://github.com/IndexPier/indexpier.git
+cd indexpier
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install .
+python -m pip install '.[ai]'
+indexpier context --demo --tokens 160 "backup"
+indexpier dashboard --demo --tokens 160
+```
+
+The demo builds a temporary index of eight folders. Select **backup** under
+**Recent searches**, then select **AI context**. Seven passages match.
+IndexPier returns four excerpts in **149 tokens**. This count includes the
+JSON, paths and line numbers. It excludes the prompt and tool protocol.
+
+<p align="center"><img src="./docs/figures/context.png" width="806" alt="Four cited excerpts for backup. The JSON uses 149 of 160 tokens."></p>
+
+Use the same read-only tool from an MCP client.
+The <a href="./docs/guide.md#agent">setup guide</a> includes a client configuration and a folder example.
+The optional `[ai]` extra installs MCP and the token counter. The first use
+of `--tokens` can download the `o200k_base` vocabulary.
+
+**Monitor an index**
+
+Check the number of files and passages in each folder. Repeat a search
+and inspect response time, process memory and index size. Search history
+stays in the current tab. The demo runs six sample searches.
+
+<p align="center"><img src="./docs/figures/dashboard.png" width="100%" alt="Index overview. Charts track response time, resident memory and file size above a folder inventory and recent searches."></p>
+
+The dashboard listens only on `127.0.0.1`. Keep the terminal link private.
+Press `Ctrl+C` in the terminal to stop it.
+
+**Search a folder**
+
+The base install (`python -m pip install .`) supports all three commands
+below. Without `--tokens`, `context` limits the JSON to 2,048 UTF-8 bytes.
+
+```sh
 indexpier index examples/notes
 indexpier search "retry"
+indexpier context --root examples/notes "retry"
 ```
 
 ```text
@@ -32,19 +68,9 @@ uploads.md:1-2  1.4269  Retry failed uploads after 30 seconds.
 
 The match is in lines 1–2 of <a href="./examples/notes/uploads.md">uploads.md</a>.
 The number after the range is the score for this query. Try `복구`, `東京`,
-`上海` or `alertas` on the same index. IndexPier matches words and character
-sequences within the text. It does not translate queries.
-
-**Search in your browser**
-
-Run `indexpier dashboard` to open the index you just built. To try the
-dashboard without your files, run `indexpier dashboard --demo`. The demo
-builds a separate temporary index of ten sample notes.
-
-<p align="center"><img src="./docs/figures/dashboard.png" width="100%" alt="A search for backup in the local dashboard with file paths, matching line ranges, index size and measured response times."></p>
-
-The dashboard listens only on `127.0.0.1`. Keep the terminal link private.
-Press `Ctrl+C` in the terminal to stop it.
+`上海` or `alertas`. IndexPier matches words and character sequences in
+the text. It does not translate queries. Use `indexpier dashboard` to
+view previews or add `--root examples/notes` to allow source excerpts.
 
 **Search from Python**
 
@@ -116,7 +142,7 @@ in IndexPier Bench.
 
 **MIT license · Alpha release**
 
-Use a checkout or the
+For earlier versions, see the
 <a href="https://github.com/IndexPier/indexpier/releases/tag/v0.1.0a5">GitHub prerelease</a>.
 For a source install in a virtual environment, run
 `python -m pip install https://github.com/IndexPier/indexpier/releases/download/v0.1.0a5/indexpier-0.1.0a5.tar.gz`.

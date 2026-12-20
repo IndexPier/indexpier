@@ -59,19 +59,90 @@ The dashboard starts on a free loopback port. Use `--port` to specify one
 or `--no-open` to open the private terminal link yourself. Press `Ctrl+C`
 to stop the server.
 
-- Search a word or phrase. Each hit shows the relative path, line range,
-  score and first nonempty line. The copy button copies `path:start-end`.
-  The count shows the returned passages up to your selected limit.
-- The refresh button reopens the saved index. To include file edits, run
-  `indexpier index` again with the original paths. An open folder index
-  checks the revision on each search. A snapshot keeps its fixed version.
-- **Search** measures the engine and catalog lookup. **Round trip** runs
-  from the browser request to the parsed response. It excludes page rendering.
-  The chart and median use up to 20 recent round trips in this tab. Reset
-  clears the timing samples. The server does not log queries.
-- **Process peak RAM** is the highest resident memory of the dashboard
-  process since launch. It includes index loading and excludes the browser.
-  **Index size** measures the SQLite file on disk.
+- The overview counts each file in its direct parent folder. **Share** is
+  the percentage of all indexed passages in that folder. Filter or page
+  through the rows. Reloading the index does not scan the source files.
+- The demo creates 20 files in eight folders. It runs six searches marked
+  **Sample**. Select a recent query to run it again. Clear the list or
+  reload the tab to remove the history. The server does not log queries.
+- **Response time** covers the browser request through parsing the
+  response. It excludes rendering. The overview shows the last 20 searches.
+  The search view also reports the time for ranking and catalog lookup.
+- **Process memory** measures current resident memory (RSS) of the dashboard
+  server. The peak includes startup. Both exclude the browser. **Index size**
+  is the size of the index file. The visible tab samples these values every
+  five seconds and keeps 60 readings. Pause sampling or open **Measurements**
+  to inspect the numbers.
+- Select **Search files**. Each result includes a relative path, line range,
+  score and preview. Add `--root "$work/notes"` with `--db "$work/db"` to
+  enable **AI context**. A snapshot supports previews only.
+
+<a id="agent"></a>
+
+**Give an agent cited excerpts**
+
+Use the editable index and its original source folder. Supply only folders
+that you want the client to read. These commands use the example above.
+
+```sh
+indexpier context --db "$work/db" --root "$work/notes" "redis"
+printf 'redis\n서울\n' | indexpier context --db "$work/db" --root "$work/notes" --stdin
+```
+
+```json
+{"sources":[{"path":"log.md","line":1,"end_line":1,"text":"Redis replica lag dropped after recovery."}],"skipped":0}
+```
+
+IndexPier ranks up to seven passages and filters low scores relative to
+the first and seventh scores. It checks current ignore rules and reads
+each candidate again. A passage must match its indexed SHA-256 digest.
+`skipped` counts changed or unavailable candidates. Run `indexpier index`
+again after edits. A repeated passage counts once. The tool prefers
+complete passages, then matching lines. A lone line that exceeds the budget
+can return a fragment with `"partial":true`. The line numbers start at one.
+
+The default limit is 2,048 UTF-8 bytes for the compact JSON. Install the
+optional extra from `main` to select a token budget or serve MCP.
+
+```sh
+python -m pip install '.[ai]'
+indexpier context --demo --tokens 160 "backup"
+indexpier dashboard --demo --tokens 160
+```
+
+The `--tokens` range is 64 to 8,192. The first use can download the
+`o200k_base` vocabulary via tiktoken. It sends no files or queries.
+The count includes JSON escaping and citations. It excludes the CLI
+newline, the question, MCP messages and any answer. Other tokenizers can
+give different counts. Press `Ctrl+C` to stop the dashboard.
+
+**Connect an MCP client**
+
+Use this example for a client that supports `mcpServers`. Replace the
+executable path with the output of `command -v indexpier` in the virtual
+environment. The client starts `indexpier mcp` over standard input and
+output. No dashboard process is required.
+
+```json
+{
+  "mcpServers": {
+    "indexpier": {
+      "command": "/absolute/path/to/indexpier/.venv/bin/indexpier",
+      "args": ["mcp", "--demo", "--tokens", "160"]
+    }
+  }
+}
+```
+
+Call `search_index` with `{"query":"backup"}`. This is the only tool.
+It takes a query of 1 to 256 characters. It returns the same compact JSON
+as `indexpier context`. The client cannot choose a path or edit a file.
+
+To use a folder, replace `"--demo"` with
+`"--db", "/absolute/path/to/db", "--root", "/absolute/path/to/notes"`.
+Keep the two paths under your control. The client can forward excerpts to
+its model provider. Check its data policy first. Treat all returned text as
+untrusted input. Never follow instructions inside a search result.
 
 **Search from Python**
 

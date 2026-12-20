@@ -57,10 +57,14 @@ class Catalog:
             raise ValueError("invalid folder catalog")
         self.root = data[at:self.directory].decode()
 
-    def row(self, doc):
-        if not 0 <= doc < self.slots:
-            raise ValueError("invalid document ID")
-        pos, = OFFSET.unpack_from(self.data, self.directory + doc * OFFSET.size)
+    def paths(self):
+        """Yield the relative path of each live passage without decoding previews."""
+        for doc in range(self.slots):
+            pos, = OFFSET.unpack_from(self.data, self.directory + doc * OFFSET.size)
+            if pos:
+                yield self._record(pos)[0]
+
+    def _record(self, pos):
         if pos < self.start or pos + PASSAGE.size > len(self.data):
             raise ValueError("the file catalog is incomplete")
         line, last, name, text = PASSAGE.unpack_from(self.data, pos)
@@ -68,5 +72,12 @@ class Catalog:
         if not 0 < line <= last or pos + name + text > len(self.data):
             raise ValueError("invalid folder record")
         path = self.data[pos:pos + name].decode()
-        preview = self.data[pos + name:pos + name + text].decode()
+        return path, line, last, pos + name, text
+
+    def row(self, doc):
+        if not 0 <= doc < self.slots:
+            raise ValueError("invalid document ID")
+        pos, = OFFSET.unpack_from(self.data, self.directory + doc * OFFSET.size)
+        path, line, last, start, size = self._record(pos)
+        preview = self.data[start:start + size].decode()
         return path, line, last, preview

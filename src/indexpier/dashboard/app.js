@@ -43,6 +43,8 @@ const messages = {
   }
 };
 
+for (const language of ["en", "ko"]) Object.assign(messages[language], overviewMessages[language]);
+
 const $ = id => document.getElementById(id);
 const set = (id, text) => { $(id).textContent = text; };
 const key = new URLSearchParams(location.hash.slice(1)).get("session");
@@ -90,6 +92,9 @@ function controls() {
   input.readOnly = $("clear").disabled = busy;
   $("submit").disabled = $("limit").disabled = busy || !info || !info.passages;
   $("refresh").disabled = busy || !token || problem === "session";
+  $("reopen").disabled = $("refresh").disabled;
+  $("context-button").disabled = busy;
+  $("run-demo").disabled = busy || runningDemo || !info;
   $("reset").disabled = busy || !times.length;
   $("connection").dataset.state = state;
   set("connection", t(state));
@@ -199,6 +204,7 @@ function renderHit(hit) {
 }
 
 function results() {
+  evidence();
   const hits = last?.hits || [];
   set("count", last ? format(hits.length) : "");
   $("empty").hidden = Boolean(hits.length || !info);
@@ -210,7 +216,7 @@ function results() {
 
 function localize() {
   document.documentElement.lang = language;
-  document.title = "IndexPier · " + t("title");
+  section($("overview").hidden ? "search" : "overview", false);
   $("language").querySelector("span").textContent = language === "ko" ? "English" : "한국어";
   input.placeholder = t("placeholder");
   document.querySelectorAll("[data-text]").forEach(el => { el.textContent = t(el.dataset.text); });
@@ -231,37 +237,53 @@ function localize() {
   timing();
   results();
   controls();
+  overview();
 }
 
-async function request(action, payload = {}) {
+async function post(action, payload) {
+  if (!token) throw new Error("session");
+  const start = performance.now();
+  const response = await fetch("/api/" + action, {
+    method: "POST", headers: {"Content-Type": "application/json", "X-IndexPier": token},
+    body: JSON.stringify(payload), cache: "no-store", credentials: "omit"
+  });
+  if (!response.ok) {
+    throw new Error(response.status === 403 ? "session" : response.status === 400 ? "input" : "error");
+  }
+  const data = await response.json();
+  return {data, total: performance.now() - start};
+}
+
+async function request(action, payload = {}, demo = false) {
   if (busy) return;
+  ++sampleGeneration;
   busy = true;
   problem = "";
   controls();
   set("announcement", t(action === "search" ? "working" : "loading"));
   try {
-    if (!token) throw new Error("session");
-    const start = performance.now();
-    const response = await fetch("/api/" + action, {
-      method: "POST", headers: {"Content-Type": "application/json", "X-IndexPier": token},
-      body: JSON.stringify(payload), cache: "no-store", credentials: "omit"
-    });
-    if (!response.ok) {
-      throw new Error(response.status === 403 ? "session" : response.status === 400 ? "input" : "error");
-    }
-    const data = await response.json();
-    const total = performance.now() - start;
+    const {data, total} = await post(action, payload);
     if (info && (data.index.revision !== info.revision || data.index.name !== info.name)) {
       times.length = 0;
       last = null;
+      inventory = null;
     }
     info = data.index;
+    if (action === "refresh") $("filter").value = "";
+    recordSample(data);
     state = "ready";
     if (action === "search") {
       last = {query: payload.query, hits: data.hits};
       times.push({total, engine: data.search_ms});
+      recordSearch(payload.query, data.hits, total, data.search_ms, demo);
       if (times.length > 20) times.shift();
       set("announcement", t("results") + " " + last.hits.length + ", " + rounded(total) + " ms");
+    } else if (action === "context") {
+      if (last && last.query === payload.query) {
+        last.evidence = data;
+        last.showEvidence = true;
+      }
+      set("announcement", last ? t("context") : t("reopened"));
     } else {
       set("announcement", t(action === "refresh" ? "reopened" : "ready"));
     }
@@ -270,6 +292,7 @@ async function request(action, payload = {}) {
     state = problem === "input" ? "ready" : "offline";
     if (state === "offline") {
       info = null;
+      inventory = null;
       times.length = 0;
     }
     last = null;
@@ -280,6 +303,8 @@ async function request(action, payload = {}) {
     timing();
     results();
     controls();
+    overview();
+    if (info && !inventory) sample("folders", 0);
   }
 }
 
@@ -324,15 +349,14 @@ input.oninput = () => {
 document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
     e.preventDefault();
-    input.focus();
-    input.select();
+    section("search");
   }
 });
-document.querySelector("kbd").textContent = /Mac|iPad|iPhone/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+document.querySelectorAll("kbd").forEach(el => {
+  el.textContent = /Mac|iPad|iPhone/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+});
+initOverview();
 localize();
 request("status").then(() => {
-  if (info?.mode === "demo" && !input.value) {
-    input.value = language === "ko" ? "백업" : "backup";
-    search();
-  }
+  if (info?.mode === "demo" && !input.value) runSamples();
 });

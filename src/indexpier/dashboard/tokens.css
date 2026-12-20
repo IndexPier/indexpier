@@ -38,10 +38,25 @@
   --corner: 8px;
   --panel: 16px;
   --ease-out: cubic-bezier(.2,.7,.22,1);
+  --ease-in: cubic-bezier(.4,0,1,1);
+  --ease-in-out: cubic-bezier(.45,0,.55,1);
+  --sky: oklch(83% .081 230);
+  --sand: oklch(87% .105 77);
+  --meter: oklch(59% .118 183);
+  --surface-muted: oklch(97% .007 207);
+  --chart-rule: oklch(73% .025 215 / .2);
+  --table-rule: oklch(92% .008 218);
+  --label: .8125rem;
+  --small: .75rem;
+  --fine: .7rem;
+  --row: 2.875rem;
   --micro: 120ms;
 }
 @media (prefers-color-scheme: dark) {
   :root {
+    --surface-muted: oklch(24% .023 208);
+    --table-rule: oklch(31% .025 218);
+    --meter: oklch(73% .103 179);
     --canvas: oklch(17.5% .023 218);
     --paper: oklch(22% .027 218);
     --ink: oklch(97% .012 190);

@@ -25,9 +25,18 @@ python -m pip install -e .
 python -m unittest discover -s tests
 ```
 
+Use `python -m pip install -e '.[ai]'` to test the MCP client. To test
+token counts, set `TIKTOKEN_CACHE_DIR` to a local cache directory. Run
+`indexpier context --demo --tokens 160 backup` once to cache the vocabulary.
+
+MCP 클라이언트를 테스트하려면 `python -m pip install -e '.[ai]'`로 설치하세요.
+토큰 수를 테스트하려면 `TIKTOKEN_CACHE_DIR`에 로컬 캐시 폴더를 지정하고
+`indexpier context --demo --tokens 160 backup`을 한 번 실행해 어휘 파일을 받으세요.
+
 **Where to start · 코드 위치**
 
 - <a href="./src/indexpier/cli.py">cli.py</a> · <a href="./src/indexpier/_files.py">_files.py</a> — Folder scans, line ranges and previews · 파일 탐색, 줄 범위와 미리보기
+- <a href="./src/indexpier/_context.py">_context.py</a> · <a href="./src/indexpier/_agent.py">_agent.py</a> — Verified excerpts, result limits and MCP · 원문 대조, 결과 크기 제한과 MCP
 - <a href="./src/indexpier/dashboard">dashboard/</a> — Local browser interface and response times · 로컬 검색 화면과 응답 시간 측정
 - <a href="./src/indexpier/_analysis.py">_analysis.py</a> · <a href="./src/indexpier/_native.cpp">_native.cpp</a> — Terms and ranking · 검색어 분석과 순위 계산
 - <a href="./src/indexpier/index.py">index.py</a> · <a href="./src/indexpier/_snapshot.py">_snapshot.py</a> — Edits and read-only exports · 색인 변경과 읽기 전용 파일 생성

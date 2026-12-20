@@ -164,3 +164,13 @@ kbd { border-radius: 5px; border: 1px solid var(--rule-strong); padding: 1px 5px
   button, select { transition: none }
   button:not(:disabled):active { transform: none }
 }
+
+/* Use the original search layout inside the management view. */
+#content { display: block; padding-block: var(--xl) }
+#content:focus, #overview-title:focus { outline: none }
+#explorer { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr); gap: var(--xl) }
+#problem:not([hidden]) { margin: 0 0 var(--md) }
+#refresh, #reset { margin-right: 0 }
+@media (min-width: 61rem) {
+  #explorer { grid-template-columns: minmax(0,1fr) minmax(324px,30.5%); gap: var(--xxl) }
+}
