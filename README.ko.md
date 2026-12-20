@@ -2,14 +2,15 @@
   <img src="./docs/brand/indexpier.jpg" width="100%" alt="IndexPier">
 </p>
 
-<p align="center"><strong>Python과 터미널에서 쓰는 내장형 전문 검색엔진</strong></p>
+<p align="center"><strong>C++로 검색 순위를 계산하는 내장형 전문 검색엔진</strong></p>
 <p align="center">
   <a href="./README.md">English</a> · <a href="./docs/guide.ko.md">사용 가이드</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.ko.md">벤치마크</a> · <a href="./CONTRIBUTING.md">기여 방법</a>
 </p>
 
-내 컴퓨터에 있는 메모, 문서, 소스 코드를 검색합니다. 터미널에서는 파일 경로와
-줄 범위, 미리보기를 볼 수 있습니다. Python에서는 직접 넣은 글을 검색하고
-문서 번호와 점수를 받습니다. 별도 검색 서버나 언어 모델 없이 실행됩니다.
+내 컴퓨터에 있는 메모, 문서, 소스 코드를 검색합니다. Python이 검색어를 분석하고
+C++17 확장 모듈이 점수를 계산해 순위를 매깁니다. 터미널과 로컬 대시보드에서는
+파일 경로와 줄 범위, 미리보기를 볼 수 있습니다. Python API로는 문서 번호와 점수를
+받습니다. 외부 서비스나 언어 모델 없이 실행됩니다.
 
 **예제 메모 5개로 시작하기**
 
@@ -32,6 +33,17 @@ restore.md:1-2  1.2167  서울 리전의 백업을 복구합니다.
 `1.2167`은 이번 검색에서 해당 문단이 받은 점수입니다. 같은 색인에서 `retry`,
 `東京`, `上海`, `alertas`도 검색해 보세요. 원문에 있는 단어와 문자 조합을 찾으며
 검색어를 다른 언어로 번역하지 않습니다.
+
+**브라우저에서 검색하기**
+
+`indexpier dashboard`를 실행하면 방금 만든 색인이 열립니다. 내 파일 없이
+둘러보려면 `indexpier dashboard --demo`를 실행하세요. 예제 메모 10개로
+별도의 임시 색인을 만듭니다.
+
+<p align="center"><img src="./docs/figures/dashboard.ko.png" width="100%" alt="로컬 대시보드에서 백업을 검색한 결과와 파일 경로, 줄 범위, 색인 크기, 응답 시간"></p>
+
+대시보드는 `127.0.0.1`에서만 연결을 받습니다. 터미널에 표시된 링크를 다른 사람에게
+공유하지 마세요. 종료하려면 터미널에서 `Ctrl+C`를 누르세요.
 
 **Python에서 검색하기**
 

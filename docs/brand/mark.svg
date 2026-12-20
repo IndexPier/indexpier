@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512" role="img" aria-labelledby="name">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1024" height="1024" role="img" aria-labelledby="name">
   <title id="name">IndexPier</title>
-  <rect width="64" height="64" fill="#062a34" rx="14"/>
-  <path d="M29 23a11 11 0 0 1 22 0Z" fill="#afffd5"/>
-  <rect x="10" y="26" width="44" height="6" rx="1.3" fill="#fff4dd"/>
-  <path fill="#71e6c2" d="M15 35h7v18h-7zm13.5 0h7v13h-7zM42 35h7v8h-7z"/>
+  <rect width="1254" height="1254" fill="#032934"/>
+  <path fill="#74f6ce" d="M561 703a278 278 0 1 1 132 0L660 489h15v-65h20l-68-54-68 54h20v65h15Z"/>
+  <path fill="#74f6ce" d="M129 713h396l-55 37zm996 0H729l55 37z"/>
+  <path fill="#fff3d9" d="M593 428h68v41h-68zM560 713h134l53 49H507ZM482 786h290l62 66H420ZM395 879h464l65 77H330ZM303 988h648l91 110H212Z"/>
 </svg>

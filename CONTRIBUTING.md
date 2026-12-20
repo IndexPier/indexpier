@@ -28,6 +28,7 @@ python -m unittest discover -s tests
 **Where to start · 코드 위치**
 
 - <a href="./src/indexpier/cli.py">cli.py</a> · <a href="./src/indexpier/_files.py">_files.py</a> — Folder scans, line ranges and previews · 파일 탐색, 줄 범위와 미리보기
+- <a href="./src/indexpier/dashboard">dashboard/</a> — Local browser interface and response times · 로컬 검색 화면과 응답 시간 측정
 - <a href="./src/indexpier/_analysis.py">_analysis.py</a> · <a href="./src/indexpier/_native.cpp">_native.cpp</a> — Terms and ranking · 검색어 분석과 순위 계산
 - <a href="./src/indexpier/index.py">index.py</a> · <a href="./src/indexpier/_snapshot.py">_snapshot.py</a> — Edits and read-only exports · 색인 변경과 읽기 전용 파일 생성
 - <a href="./tests">tests/</a> · <a href="./examples/notes">examples/notes/</a> — Tests and sample texts · 테스트와 예제 문서

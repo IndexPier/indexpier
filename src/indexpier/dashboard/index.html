@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>IndexPier</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="s-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="s-refresh" viewBox="0 0 24 24"><path d="M21 10a9 9 0 0 0-15-5L3 8m0-5v5h5m-5 6a9 9 0 0 0 15 5l3-3m0 5v-5h-5"/></symbol>
+    <symbol id="s-file" viewBox="0 0 24 24"><path d="M5 4a2 2 0 0 1 2-2h7l5 5v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM14 2v6h5M8.5 12h7m-7 4h5"/></symbol>
+    <symbol id="s-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2.5"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="s-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="s-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="s-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.4" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+    <symbol id="s-folder" viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20"/></symbol>
+    <symbol id="s-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v1"/></symbol>
+    <symbol id="s-enter" viewBox="0 0 24 24"><path d="M20 5v7a2 2 0 0 1-2 2H4m5-5-5 5 5 5"/></symbol>
+  </svg>
+
+  <header>
+    <div class="wrap top">
+      <div class="brand"><img src="/logo.svg" width="40" height="40" alt="">IndexPier</div>
+      <div class="tools">
+        <span id="connection" role="status"></span>
+        <button type="button" id="language"><svg aria-hidden="true"><use href="#s-globe"/></svg><span></span></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="workspace" aria-labelledby="heading">
+      <h1 id="heading" data-text="title"></h1>
+      <form id="search" role="search" autocomplete="off">
+        <svg aria-hidden="true"><use href="#s-search"/></svg>
+        <input id="query" type="text" inputmode="search" spellcheck="false" autocorrect="off" autocapitalize="off" maxlength="256" aria-labelledby="heading" required>
+        <button type="button" id="clear" class="icon" data-label="clear" hidden><svg aria-hidden="true"><use href="#s-close"/></svg></button>
+        <button type="submit" id="submit" disabled><span data-text="search"></span><svg aria-hidden="true"><use href="#s-enter"/></svg></button>
+      </form>
+      <div class="examples" hidden id="examples"><span data-text="examples"></span></div>
+      <div id="problem" role="alert" hidden></div>
+      <div class="compact">
+        <a href="#stats" data-text="index"></a>
+        <span id="last-time"></span>
+      </div>
+      <div class="result-head">
+        <h2><span data-text="results"></span> <span id="count"></span></h2>
+        <label><span data-text="limit"></span>
+          <select id="limit">
+            <option>5</option><option selected>10</option><option>20</option><option>50</option>
+          </select>
+        </label>
+      </div>
+      <div class="sr" id="announcement" role="status"></div>
+      <div id="empty"><svg aria-hidden="true"><use href="#s-search"/></svg><strong></strong><p></p></div>
+      <ol id="hits"></ol>
+      <p id="preview-note" data-text="preview" hidden></p>
+    </section>
+
+    <aside id="stats" tabindex="-1">
+      <section class="index" aria-labelledby="index-title">
+        <div class="index-top">
+          <h2 id="index-title" data-text="index"></h2>
+          <button id="refresh" class="icon" data-label="refresh" disabled><svg aria-hidden="true"><use href="#s-refresh"/></svg></button>
+        </div>
+        <div class="source">
+          <svg aria-hidden="true"><use href="#s-folder"/></svg>
+          <bdi id="folder">—</bdi>
+        </div>
+        <div class="mode"><span id="mode"></span><span id="revision"></span></div>
+        <dl class="totals">
+          <div><dt data-text="files"></dt><dd id="files">—</dd></div>
+          <div><dt data-text="passages"></dt><dd id="passages">—</dd></div>
+          <div><dt data-text="disk"></dt><dd id="disk">—</dd></div>
+        </dl>
+        <div class="memory"><span data-text="memory"></span><span id="memory">—</span></div>
+      </section>
+
+      <section class="timing" aria-labelledby="time-title">
+        <div class="between">
+          <h2 id="time-title" data-text="time"></h2>
+          <button id="reset" data-text="reset" disabled></button>
+        </div>
+        <dl class="times">
+          <div><dt data-text="total"></dt><dd id="total">—</dd></div>
+          <div><dt data-text="engine"></dt><dd id="engine">—</dd></div>
+        </dl>
+        <div id="history" hidden>
+          <svg viewBox="0 0 300 65" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div class="between"><span id="samples"></span><span id="median"></span></div>
+        </div>
+        <p id="time-note" data-text="timeHelp"></p>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="wrap">
+    <div><svg aria-hidden="true"><use href="#s-lock"/></svg><span data-text="privacy"></span></div>
+    <div id="shortcut"><kbd></kbd><span data-text="shortcut"></span></div>
+    <span id="version"></span>
+  </footer>
+  <template id="hit-template">
+    <li>
+      <div class="file-icon"><svg aria-hidden="true"><use href="#s-file"/></svg></div>
+      <div class="details">
+        <div class="file-name"><bdi><span class="path"></span><strong></strong></bdi> <span class="lines"></span></div>
+        <p class="excerpt" dir="auto"></p>
+      </div>
+      <span class="score"></span>
+      <button class="icon copy" type="button"><svg aria-hidden="true"><use href="#s-copy"/></svg></button>
+    </li>
+  </template>
+  <noscript>Enable JavaScript for local search. 대시보드를 사용하려면 JavaScript를 켜 주세요.</noscript>
+</body>
+</html>

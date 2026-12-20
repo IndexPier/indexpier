@@ -2,14 +2,15 @@
   <img src="./docs/brand/indexpier.jpg" width="100%" alt="IndexPier">
 </p>
 
-<p align="center"><strong>Embedded full-text search for Python and the command line</strong></p>
+<p align="center"><strong>Embedded full-text search with a C++ ranking core</strong></p>
 <p align="center">
   <a href="./README.ko.md">한국어</a> · <a href="./docs/guide.md">Guide</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.md">Benchmarks</a> · <a href="./CONTRIBUTING.md">Contribute</a>
 </p>
 
-Search notes, documentation and source code on your own machine. The CLI
-returns a file path, a line range and a preview. The Python API returns document IDs
-in order of relevance, with a score for each result. Both run without a search server or a
+Search notes, documentation and source code on your own machine. Python
+prepares each query. A C++17 extension scores and ranks the matches.
+Use the CLI or local dashboard to find files and lines. Use the Python API
+to get ranked document IDs and scores. Search needs no external service or
 language model.
 
 **Try it with five sample notes**
@@ -33,6 +34,17 @@ The match is in lines 1–2 of <a href="./examples/notes/uploads.md">uploads.md<
 The number after the range is the score for this query. Try `복구`, `東京`,
 `上海` or `alertas` on the same index. IndexPier matches words and character
 sequences within the text. It does not translate queries.
+
+**Search in your browser**
+
+Run `indexpier dashboard` to open the index you just built. To try the
+dashboard without your files, run `indexpier dashboard --demo`. The demo
+builds a separate temporary index of ten sample notes.
+
+<p align="center"><img src="./docs/figures/dashboard.png" width="100%" alt="A search for backup in the local dashboard with file paths, matching line ranges, index size and measured response times."></p>
+
+The dashboard listens only on `127.0.0.1`. Keep the terminal link private.
+Press `Ctrl+C` in the terminal to stop it.
 
 **Search from Python**
 

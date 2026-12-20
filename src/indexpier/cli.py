@@ -48,6 +48,13 @@ def main(argv=None):
     search.add_argument("query", nargs="?")
     search.add_argument("--stdin", action="store_true", help="read one query per line and return JSON lines")
     search.add_argument("-k", "--limit", type=int, default=7, help="maximum results per query")
+    dashboard = commands.add_parser("dashboard", help="inspect and search a folder index in a local browser")
+    source = dashboard.add_mutually_exclusive_group()
+    source.add_argument("--db", type=Path, help="folder index directory (default .indexpier)")
+    source.add_argument("--snapshot", type=Path, help="file from 'indexpier freeze'")
+    source.add_argument("--demo", action="store_true", help="create a temporary index of sample notes")
+    dashboard.add_argument("--port", type=int, default=0, help="loopback port (default automatic)")
+    dashboard.add_argument("--no-open", action="store_true", help="print the URL without opening a browser")
     args = parser.parse_args(argv)
     snapshot = getattr(args, "snapshot", None)
     if args.db is not None and snapshot is not None:
@@ -59,6 +66,11 @@ def main(argv=None):
         if args.limit < 1:
             parser.error("--limit must be positive")
     try:
+        if args.command == "dashboard":
+            from .dashboard import serve
+
+            serve(database, snapshot=snapshot, demo=args.demo, port=args.port, launch=not args.no_open)
+            return 0
         if args.command == "index":
             _print(sync(args.folder, database), args.json)
             return 0

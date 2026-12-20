@@ -4,16 +4,17 @@
 
 <a href="../../README.md">English</a> · <a href="../../README.ko.md">한국어</a>
 
-The pier planks represent rows in an index. The small mark keeps the sun,
-deck and three supports visible at icon size.
+The lighthouse stands against a mint sun. The four planks lead to the
+light and represent rows in an index.
 
-부두의 널빤지는 색인의 각 행을 나타냅니다. 작은 아이콘에는 해와 상판,
-길이가 다른 기둥 세 개를 남겼습니다.
+민트색 해를 배경으로 등대를 세웠습니다. 등대로 이어지는 널빤지 네 개는
+색인의 각 행을 나타냅니다.
 
-<p align="center"><img src="./avatar.png" width="96" height="96" alt="IndexPier mark"></p>
+<p align="center"><img src="./avatar.png" width="168" height="168" alt="IndexPier lighthouse and pier"></p>
 
 - <a href="./mark.svg">mark.svg</a> — Vector mark for print and slides · 인쇄물과 발표 자료용 벡터 심벌
 - <a href="./avatar.png">avatar.png</a> — 512 × 512 px · 정사각형 프로필 이미지
+- <a href="../../src/indexpier/dashboard/logo.svg">logo.svg</a> — Small dashboard icon · 대시보드용 아이콘
 - <a href="./indexpier.jpg">indexpier.jpg</a> — 2172 × 724 px · 한·영 README 배너
 - <a href="./social.jpg">social.jpg</a> — 1280 × 640 px · 링크 공유용 카드
 

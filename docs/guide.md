@@ -50,6 +50,29 @@ Use `--snapshot` with a file or `--db` with a directory. The snapshot keeps
 the old paths and previews after you edit or move the source files. Run
 `index` again and export to a new name when you want an updated copy.
 
+**Open the local dashboard**
+
+Use `indexpier dashboard --db "$work/db"` for the folder above or
+`indexpier dashboard --snapshot "$work/notes-v1.sqlite"` for the exported
+version. Use `--demo` on its own to index temporary example files.
+The dashboard starts on a free loopback port. Use `--port` to specify one
+or `--no-open` to open the private terminal link yourself. Press `Ctrl+C`
+to stop the server.
+
+- Search a word or phrase. Each hit shows the relative path, line range,
+  score and first nonempty line. The copy button copies `path:start-end`.
+  The count shows the returned passages up to your selected limit.
+- The refresh button reopens the saved index. To include file edits, run
+  `indexpier index` again with the original paths. An open folder index
+  checks the revision on each search. A snapshot keeps its fixed version.
+- **Search** measures the engine and catalog lookup. **Round trip** runs
+  from the browser request to the parsed response. It excludes page rendering.
+  The chart and median use up to 20 recent round trips in this tab. Reset
+  clears the timing samples. The server does not log queries.
+- **Process peak RAM** is the highest resident memory of the dashboard
+  process since launch. It includes index loading and excludes the browser.
+  **Index size** measures the SQLite file on disk.
+
 **Search from Python**
 
 ```python

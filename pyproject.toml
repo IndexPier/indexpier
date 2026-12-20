@@ -27,7 +27,8 @@ indexpier = "indexpier.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-packages = ["indexpier"]
+packages = ["indexpier", "indexpier.dashboard"]
 
 [tool.setuptools.package-data]
 indexpier = ["py.typed"]
+"indexpier.dashboard" = ["*.html", "*.css", "*.js", "*.svg"]

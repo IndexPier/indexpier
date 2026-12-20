@@ -1,0 +1,62 @@
+/* Hallmark · Workbench · technical · cool ink and sea green
+   Modern-minimal · Cobalt adapted to IndexPier · N9 · Ft2
+   Local file search for developers. No external fonts or services. */
+:root {
+  color-scheme: light dark;
+  --canvas: oklch(98.3% .005 200);
+  --paper: oklch(99.9% .001 192);
+  --ink: oklch(23% .037 221);
+  --text: oklch(34% .033 221);
+  --muted: oklch(46% .031 219);
+  --rule: oklch(89.5% .014 208);
+  --rule-strong: oklch(80% .024 211);
+  --shadow: oklch(23% .037 221 / .035);
+  --accent: oklch(44% .091 179);
+  --focus: oklch(52% .105 188);
+  --wash: oklch(94% .033 177);
+  --mark: oklch(90% .098 170);
+  --selected: oklch(96.5% .015 183);
+  --primary: oklch(37% .073 191);
+  --primary-hover: oklch(43% .084 190);
+  --error: oklch(46% .155 24);
+  --error-surface: oklch(96% .03 24);
+  --night: oklch(25% .049 219);
+  --night-rule: oklch(41% .041 209);
+  --night-text: oklch(82% .027 196);
+  --moon: oklch(98% .016 109);
+  --glow: oklch(89% .112 167);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --display: "Avenir Next", "Helvetica Neue", "Apple SD Gothic Neo", var(--font);
+  --mono: "SFMono-Regular", "Menlo", "DejaVu Sans Mono", monospace;
+  --xs: .25rem;
+  --sm: .5rem;
+  --gap: .75rem;
+  --md: 1rem;
+  --lg: 1.5rem;
+  --xl: 2rem;
+  --xxl: 3rem;
+  --corner: 8px;
+  --panel: 16px;
+  --ease-out: cubic-bezier(.2,.7,.22,1);
+  --micro: 120ms;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: oklch(17.5% .023 218);
+    --paper: oklch(22% .027 218);
+    --ink: oklch(97% .012 190);
+    --text: oklch(89% .016 197);
+    --muted: oklch(75% .025 202);
+    --rule: oklch(34% .029 214);
+    --rule-strong: oklch(44% .035 209);
+    --accent: oklch(83% .11 173);
+    --focus: var(--glow);
+    --wash: oklch(33% .056 184);
+    --mark: oklch(40% .08 178);
+    --selected: oklch(26.5% .033 194);
+    --primary: oklch(43% .081 188);
+    --primary-hover: oklch(48% .083 188);
+    --error: oklch(86% .09 24);
+    --error-surface: oklch(29% .05 24);
+  }
+}
