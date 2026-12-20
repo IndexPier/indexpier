@@ -1,0 +1,26 @@
+name: Bug report · 버그 제보
+description: Reproduce an unexpected result with sample text. 예제 문서로 문제를 재현해 주세요.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use made-up text. Remove personal paths, private documents and index files.
+        개인 경로, 실제 문서, 색인 파일은 제외하고 가상 예제를 사용하세요.
+  - type: input
+    id: environment
+    attributes:
+      label: Versions · 실행 환경
+      description: OS, Python and IndexPier. Run `python --version` and `indexpier --version`.
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps and sample input · 재현 방법과 예제
+      description: Include the commands or Python code, sample text and query.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual results · 기대한 결과와 실제 결과
+    validations:
+      required: true

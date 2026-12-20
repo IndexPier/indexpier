@@ -1,166 +1,91 @@
-**IndexPier** · <a href="./README.md">English</a> · 한국어
+<p align="center">
+  <img src="./docs/brand/indexpier.jpg" width="100%" alt="IndexPier">
+</p>
 
-IndexPier는 프로그램 안에서 실행하는 로컬 전문 검색엔진입니다. 문서에서 뽑은
-단어를 압축해 SQLite에 저장합니다. Python의 편집용 `Index`는 역색인 전체를
-메모리에 올립니다. 읽기 전용 파일은 검색어에 필요한 목록만 불러옵니다.
-검색에 외부 API나 AI 모델을 사용하지 않습니다.
+<p align="center"><strong>Python과 터미널에서 쓰는 내장형 전문 검색엔진</strong></p>
+<p align="center">
+  <a href="./README.md">English</a> · <a href="./docs/guide.ko.md">사용 가이드</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.ko.md">벤치마크</a> · <a href="./CONTRIBUTING.md">기여 방법</a>
+</p>
 
-현재 비공개 알파 버전입니다. 패키지 저장소에 배포하지 않았으며 공개용
-라이선스는 아직 결정하지 않았습니다.
+내 컴퓨터에 있는 메모, 문서, 소스 코드를 검색합니다. 터미널에서는 파일 경로와
+줄 범위, 미리보기를 볼 수 있습니다. Python에서는 직접 넣은 글을 검색하고
+문서 번호와 점수를 받습니다. 별도 검색 서버나 언어 모델 없이 실행됩니다.
 
-**터미널에서 사용하기**
+**예제 메모 5개로 시작하기**
 
-macOS 또는 Linux에서 리틀 엔디언 CPython 3.10 이상, Python 개발 헤더,
-C++17 컴파일러가 필요합니다. 저장소 최상위 폴더에서 실행하세요.
+저장소를 새로 내려받은 뒤 최상위 폴더에서 실행하세요. macOS 또는 Linux에서
+리틀 엔디언 CPython 3.10 이상, Python 개발 헤더, C++17 컴파일러가 필요합니다.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-work=$(mktemp -d)
-mkdir "$work/notes"
-printf '%s\n' 'Redis 복제 지연이 줄었다.' > "$work/notes/cache.md"
-printf '%s\n' '서울 서비스 복구 기록' > "$work/notes/events.txt"
-indexpier index "$work/notes" --db "$work/db"
-indexpier search "복제 지연" --db "$work/db"
-printf 'redis\n서울\n' | indexpier search --stdin --db "$work/db"
-indexpier status --db "$work/db" --json
-indexpier freeze "$work/notes-v1.sqlite" --db "$work/db"
-indexpier search "복제 지연" --snapshot "$work/notes-v1.sqlite" --json
-indexpier status --snapshot "$work/notes-v1.sqlite"
+indexpier index examples/notes
+indexpier search "복구"
 ```
 
-원본을 수정한 다음 같은 경로로 `indexpier index`를 실행하면 파일을 다시
-읽고 추가·수정·삭제된 문단을 한 번에 반영합니다. 자동으로 변경을 감지하지
-않습니다. `--db`를 생략하면 현재 위치의 `.indexpier`를 사용합니다. 원본 폴더가
-다르면 별도의 색인 폴더를 지정하세요.
+```text
+restore.md:1-2  1.2167  서울 리전의 백업을 복구합니다.
+```
 
-터미널의 `index` 명령은 문단을 읽는 대로 분석한 단어와 위치를 저장합니다.
-다시 실행하면 파일별로 변경 사항을 대조하고 변경한 단어를 SQLite에 임시 저장합니다.
-삭제 확인용으로 문서 번호 하나당 1바이트가 필요합니다. 임시 디스크 공간을 확보하고
-같은 색인에서 한 번에 한 작업씩 실행하세요. 편집용으로 검색하거나 `freeze`를
-실행할 때는 역색인 전체를 메모리에 올립니다. `--stdin`으로 여러 질문을 보내면
-질문마다 역색인을 다시 만들지 않아도 됩니다.
+<a href="./examples/notes/restore.md">restore.md</a>의 1~2번째 줄에 검색어가 있습니다.
+`1.2167`은 이번 검색에서 해당 문단이 받은 점수입니다. 같은 색인에서 `retry`,
+`東京`, `上海`, `alertas`도 검색해 보세요. 원문에 있는 단어와 문자 조합을 찾으며
+검색어를 다른 언어로 번역하지 않습니다.
 
-`freeze`는 색인, 원본 폴더 경로, 줄 범위와 미리보기를 새 파일 하나에 저장합니다.
-이 파일만 있어도 `search`와 `status`를 실행할 수 있습니다. 편집할 색인 폴더에는
-`--db`를, 읽기 전용 파일에는 `--snapshot`을 지정하세요. 원본을 고치거나 옮겨도
-기존 파일에는 이전 경로와 미리보기가 남습니다. 변경 사항을 반영하려면 `index`를
-다시 실행하고 새 이름으로 내보내세요.
-
-**Python에서 사용하기**
+**Python에서 검색하기**
 
 ```python
 from tempfile import TemporaryDirectory
 from indexpier import Index
 
+texts = ["실패한 업로드를 재시도합니다.", "백업을 복구합니다."]
 with TemporaryDirectory() as folder, Index(folder) as index:
-    index.build(["캐시 장애", "배포 기록", "東京駅"])
-    hit = index.search("캐시", limit=1)[0]
-    print(hit.document_id, hit.score)
-    index.replace(hit.document_id, "정상화")
-    ids = index.apply({1: None}, additions=["서울 복구"])
-    index.open()
-    assert index.search("서울")[0].document_id == ids.start
-    assert not index.search("캐시")
+    index.build(texts)
+    hit = index.search("복구", limit=1)[0]
+    print(texts[hit.document_id])  # 백업을 복구합니다.
 ```
 
-- `build(texts)`는 기존 색인을 교체합니다. 입력 순서대로 0부터 번호를
-  부여합니다. 저장한 색인은 `open()`으로 다시 엽니다. 기본 압축 방식은 zlib이고
-  CPython 3.14 이상에서는 `codec="zstd"`도 지정할 수 있습니다.
-- `search(query, limit=7)`은 점수가 높은 순으로 문서 번호와 점수를 돌려줍니다.
-  동점이면 번호가 작은 문서가 먼저 나옵니다. 영문 단어의 어간과 한중일 문자의
-  조합을 활용합니다. 영문 어간 추출을 끄려면 `method="cjk"`로 생성하고 다시
-  열 때도 같은 옵션을 사용하세요.
-- `append(text)`는 새 번호를 반환합니다. `replace(id, text)`와 `delete(id)`는
-  즉시 저장합니다. 여러 변경을 묶을 때는 `apply()`를 사용하고 삭제할 문서에
-  `None`을 지정하세요. 새 번호는 `range`로 반환합니다.
-- 스레드마다 별도 인스턴스를 사용하세요. 다른 인스턴스가 저장한 내용을 보려면
-  `open()`을 호출하세요. 오래된 상태에서 덮어쓰기는 차단됩니다.
-- 원문과 문서 번호는 호출 프로그램이 관리합니다. `compact()`는 기본적으로
-  기존 번호를 유지합니다. 삭제한 끝 번호를 다시 써도 될 때만 `trim_tail=True`를
-  지정하세요. 번호를 바꾸는 `preserve_ids=False`는 외부 원문과 색인의 저장 시점이
-  달라질 수 있으므로 백업과 복구 절차가 필요합니다. README.md에 절차가 있습니다.
+원문은 애플리케이션에서 보관하세요. 문서 하나를 바꿀 때는 `replace`, `append`,
+`delete`를 사용합니다. 여러 변경을 한 번에 저장하려면 `apply`를 사용하세요.
 
-**여러 프로세스에서 메모리를 적게 쓰는 방법**
+**색인 읽는 방식 선택하기**
 
-문서를 자주 바꿀 때는 `Index`를 사용하세요. 이때 각 프로세스는 역색인
-전체를 메모리에 올립니다. 같은 문서를 여러 프로세스에서 검색한다면
-`freeze()`로 읽기 전용 파일을 한 번 만들 수 있습니다. `Snapshot`은
-검색어에 필요한 문서 목록만 읽습니다. 같은 버전의 문서 번호, 순위와
-점수는 동일합니다. Python API로 만든 파일에는 문서 경로가 없습니다.
-경로와 미리보기가 필요하면 터미널에서 `indexpier freeze`를 사용하세요.
+- **편집용.** 파일을 수정한 뒤 `indexpier index examples/notes`를 다시 실행하세요.
+  검색할 때 역색인 전체를 메모리에 올립니다. `--stdin`을 쓰면 한 프로세스에서
+  여러 번 검색할 수 있습니다.
+- **읽기 전용.** `freeze`로 특정 시점의 색인을 내보내세요. 검색어에 필요한 문서
+  번호 목록만 그때그때 읽습니다. 변경 사항을 반영하려면 새 파일로 내보내세요.
 
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from indexpier import Index, Snapshot
-
-with TemporaryDirectory() as folder:
-    path = Path(folder) / "v1.sqlite"
-    with Index(folder) as index:
-        index.build(["redis recovery", "release notes"])
-        expected = index.search("redis")
-        index.freeze(path)
-    with Snapshot(path) as reader:
-        assert reader.search("redis") == expected
+```sh
+indexpier freeze .indexpier/v1.sqlite
+printf '복구\n東京\n' | indexpier search --snapshot .indexpier/v1.sqlite --stdin
 ```
 
-- 저장할 폴더가 있어야 합니다. 매번 새 파일 이름을 사용하세요. 원본을 수정해도
-  기존 파일의 검색 결과는 그대로입니다. 검색할 때 원본 색인 파일은 필요하지
-  않습니다. 읽기 전용 파일도 원문처럼 보호하세요.
-- 파일 생성 중에는 편집용 색인 전체가 메모리에 올라갑니다. 두 파일을 모두
-  보관한다면 디스크 용량을 합산하세요. 읽기 전용 파일은 수정할 수 없습니다.
-  흔한 단어 여러 개를 처음 검색할 때 시간이 더 걸릴 수 있습니다.
-- `Snapshot(path, cache_bytes=16 << 20)`의 기본값 16MiB는 검색한 단어의
-  문서 목록을 캐시에 남길 때 쓰는 목표치입니다. 프로세스는 문서 길이, 점수,
-  SQLite 페이지와 임시 공간에도 메모리를 씁니다. 검색이 끝나면 오래전에
-  사용한 단어부터 비웁니다. 0으로 설정하면 검색할 때마다 문서 목록을 비웁니다.
-  압축 전 개별 배열의 크기는 256MiB 이하여야 합니다.
+기본 색인 폴더는 `.indexpier`입니다. 원본 폴더마다 `--db`로 별도의 색인 폴더를
+지정하세요. CLI로 내보낸 파일에는 원본 폴더 경로와 미리보기가 포함됩니다.
+색인 파일은 원문처럼 보호하세요.
 
-**메모리 사용량과 검색 시간**
+**문단 100만 개를 처리할 때의 메모리와 시간**
 
-Apple M4 한 대에서 합성 문서 100만 개를 Python API로 검색했습니다.
-측정 버전은 `aa2c849`입니다. 768건 검색 직후 프로세스 전체의 메모리 사용량(RSS)
-중앙값은 편집용 491.6MB, 읽기 전용 76.4MB였습니다. 색인을 여는 시간을 제외한
-검색 시간은 각각 30.2ms와 36.0ms였습니다. 모든 문서에 들어 있는 단어로 세 번 더
-검색하니 읽기 전용은 144.6MB까지 늘었습니다. 내보내는 프로세스의 최고 RSS는
-측정 프로그램을 포함해 603.0MB였습니다.
+<p align="center">
+  <img src="./docs/figures/cli.svg" alt="최고 RSS와 경과 시간. 색인 생성 71.5MB, 7.58초. 내보내기 517.8MB, 4.24초. 편집용 검색 490.4MB, 1.31초. 읽기 전용 검색 77.1MB, 0.20초.">
+</p>
 
-검색은 방식별로 프로세스를 새로 띄워 세 번씩 측정했고 내보내기는 한 번 측정했습니다.
-터미널에서 만드는 파일에는 경로와 미리보기가 추가됩니다. 연속 검색 결과, 다른 문서
-모음, Lucene·Tantivy·SQLite FTS5와의 비교는
-<a href="https://github.com/IndexPier/indexpier-bench/blob/abc65890e7000cbeb6e4c028392e81d745d3fc20/results/standalone/README.ko.md">측정 기록과 재현 방법</a>에서 확인하세요.
+Apple M4 한 대에서 IndexPier 0.1.0a4로 합성 파일 1,000개를 처리했습니다.
+그래프는 각 명령을 네 번 실행해 구한 최고 메모리 사용량(RSS)과 경과 시간의
+중앙값입니다. 검색 시간은 한 프로세스에서 **검색 768건**을 처리한 전체 시간이며,
+프로세스 시작과 결과 출력도 포함합니다.
 
-별도로 합성 파일 1,000개에 짧은 문단 100만 개를 넣고 터미널 명령을 버전별로
-네 번씩 실행했습니다. 0.1.0a3에서 0.1.0a4로 바꾸자 `index` 명령의 최고 RSS
-중앙값이 972.6MB에서 71.5MB로, 변경 없는 재실행은 901.0MB에서 55.7MB로
-줄었습니다. 0.1.0a4에서도 `freeze`는 517.8MB를 썼습니다. 한 프로세스에서
-768건을 검색할 때의 최고 RSS는 `--db`가 490.4MB, `--snapshot`이 77.1MB였습니다.
-파일 크기는 각각 274.5MB, 218.8MB였습니다.
-<a href="https://github.com/IndexPier/indexpier-bench/blob/bench/standalone-scale/results/standalone/cli.csv">명령별 측정값</a>에서 범위도 확인하세요.
+편집용 색인으로 검색할 때 최고 RSS는 **490.4MB**, 읽기 전용 파일로 검색할 때는
+**77.1MB**였습니다. 단, 읽기 전용 파일을 만들 때는 **517.8MB**가 필요했습니다.
+자주 수정하는 앱이라면 Python에서 색인을 열어 둔 채 여러 번 검색해 시작 비용을 줄일 수 있습니다.
 
-**파일 검색 범위**
+<a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/cli.csv">명령별 측정값</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.ko.md">측정 방법과 Lucene·Tantivy·SQLite FTS5 비교</a>
+(벤치마크 저장소 접근 권한이 필요합니다.)
 
-CLI는 UTF-8 텍스트, 마크다운, 주요 소스 파일을 32줄씩 나눕니다. 결과에는
-상대 경로, 1부터 시작하는 줄 범위, 점수와 첫 번째 비어 있지 않은 줄의 앞
-140자가 나옵니다. 미리보기 줄에는 검색어가 없을 수 있습니다. `--json`은
-구조화된 결과를 출력합니다. `--stdin`은 색인을 한 번만 열고 입력 한 줄마다
-JSON 한 줄을 출력합니다.
+---
 
-숨김 경로, 심볼릭 링크, 주요 빌드·의존성 폴더는 제외합니다. 각 폴더에서
-.gitignore와 .indexpierignore를 적용합니다. 상위 폴더에서 제외한 경로는
-하위 규칙으로 복원하지 않습니다. `skipped`는 2MiB 초과, 잘못된 UTF-8,
-널 바이트가 있는 대상 파일 수입니다. 확장자 목록은 src/indexpier/_files.py에
-있습니다. PDF와 OCR은 지원하지 않습니다.
-
-Python은 `live.sqlite`에 분석된 단어를 저장합니다. CLI는 `files.sqlite`에
-경로, 줄 범위와 미리보기도 저장합니다. 두 파일 모두 원문처럼 보호하세요.
-공유 폴더나 Git 저장소에 색인을 올리지 마세요.
-
-**검증**
-
-설치 후 `python -m unittest discover -s tests`를 실행하세요. C++ 코드 변경
-후에는 다시 설치하세요. IndexPier/indexpier-bench의 `1662530`에서 코어를
-분리했습니다. 비교 실험과 원본 측정값은 해당 저장소에서 관리합니다.
-반복 검색 시간과 별도로 색인 준비 시간, 메모리 사용량, 디스크 크기를 확인하세요.
+**비공개 알파 버전입니다.** 현재는 저장소에서 직접 설치합니다. 패키지 저장소에
+배포하지 않았으며 공개용 라이선스는 아직 정하지 않았습니다. 지원 파일, 색인 갱신,
+저장 용량 제한과 복구 방법은 <a href="./docs/guide.ko.md">사용 가이드</a>에서 확인하세요.

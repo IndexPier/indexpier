@@ -1,1 +1,3 @@
-include README.ko.md
+include README.ko.md CONTRIBUTING.md
+recursive-include docs *.md *.svg *.jpg *.png
+recursive-include examples/notes *.md

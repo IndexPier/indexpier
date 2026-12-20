@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 262" width="720" height="262" role="img" aria-labelledby="title description">
+  <title id="title">IndexPier 0.1.0a4 · Peak resident memory and command time</title>
+  <desc id="description">Medians of four runs on an Apple M4, one million generated passages. Bars start at zero and represent peak resident memory. Each search process ran 768 queries. Time includes launch and output.</desc>
+  <rect width="720" height="262" rx="14" fill="#062a34"/>
+  <path stroke="#37606a" d="M24 56H696M24 152H696"/>
+  <g font-family="system-ui, sans-serif" font-size="19" font-weight="600" fill="#badddc">
+    <text x="24" y="36">CLI</text>
+    <text x="248" y="36">Peak RSS</text>
+    <text x="694" y="36" text-anchor="end">Elapsed</text>
+  </g>
+  <g fill="#1a4650">
+    <rect x="248" y="78" width="200" height="14" rx="2"/>
+    <rect x="248" y="118" width="200" height="14" rx="2"/>
+    <rect x="248" y="174" width="200" height="14" rx="2"/>
+    <rect x="248" y="214" width="200" height="14" rx="2"/>
+  </g>
+  <!-- Source: IndexPier/indexpier-bench@44c9449, results/standalone/cli.csv.
+       Each bar is 200 * peak_bytes / 517816320 units wide. -->
+  <g fill="#fff4dd">
+    <rect x="248" y="78" width="27.63" height="14" rx="2"/>
+    <rect x="248" y="118" width="200" height="14" rx="2"/>
+  </g>
+  <g fill="#71e6c2">
+    <rect x="248" y="174" width="189.40" height="14" rx="2"/>
+    <rect x="248" y="214" width="29.79" height="14" rx="2"/>
+  </g>
+  <g font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-size="20" fill="#ffffff">
+    <text x="24" y="92">index</text>
+    <text x="24" y="132">freeze</text>
+    <text x="24" y="188">search --db</text>
+    <text x="24" y="228">search --snapshot</text>
+    <g text-anchor="end">
+      <text x="574" y="92">71.5 MB</text>
+      <text x="574" y="132">517.8 MB</text>
+      <text x="574" y="188">490.4 MB</text>
+      <text x="574" y="228">77.1 MB</text>
+      <text x="694" y="92">7.58 s</text>
+      <text x="694" y="132">4.24 s</text>
+      <text x="694" y="188">1.31 s</text>
+      <text x="694" y="228">0.20 s</text>
+    </g>
+  </g>
+</svg>

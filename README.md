@@ -1,52 +1,38 @@
-**IndexPier** · English · <a href="./README.ko.md">한국어</a>
+<p align="center">
+  <img src="./docs/brand/indexpier.jpg" width="100%" alt="IndexPier">
+</p>
 
-Search local text in a Python program or a terminal. IndexPier is an embedded
-full-text engine. It stores compressed terms in SQLite. You can edit an index
-in memory or search a read-only copy that loads terms on demand. Search runs
-locally without a language model.
+<p align="center"><strong>Embedded full-text search for Python and the command line</strong></p>
+<p align="center">
+  <a href="./README.ko.md">한국어</a> · <a href="./docs/guide.md">Guide</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.md">Benchmarks</a> · <a href="./CONTRIBUTING.md">Contribute</a>
+</p>
 
-This is a private alpha. The examples install from a checkout. No registry
-release or open-source license is in place.
+Search notes, documentation and source code on your own machine. The CLI
+returns a file path, a line range and a preview. The Python API returns document IDs
+in order of relevance, with a score for each result. Both run without a search server or a
+language model.
 
-**Try it**
+**Try it with five sample notes**
 
-Use little-endian CPython 3.10 or later, Python development headers and a
-C++17 compiler on macOS or Linux. Start in the repository root.
+Start in a fresh checkout on macOS or Linux. You need little-endian CPython
+3.10 or later, Python development headers and a C++17 compiler.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-work=$(mktemp -d)
-mkdir "$work/notes"
-printf '%s\n' 'Redis replica lag dropped after recovery.' > "$work/notes/log.md"
-printf '%s\n' '서울 서비스 복구 기록' > "$work/notes/events.txt"
-indexpier index "$work/notes" --db "$work/db"
-indexpier search "redis" --db "$work/db"
-printf 'replicas\n서울\n' | indexpier search --stdin --db "$work/db"
-indexpier status --db "$work/db" --json
-indexpier freeze "$work/notes-v1.sqlite" --db "$work/db"
-indexpier search "redis" --snapshot "$work/notes-v1.sqlite" --json
-indexpier status --snapshot "$work/notes-v1.sqlite"
+indexpier index examples/notes
+indexpier search "retry"
 ```
 
-Run `indexpier index` again with the same two paths to refresh the editable index.
-It reads the files and updates changed, new and removed passages in one
-transaction. It does not watch the folder. A missing `--db` selects
-`.indexpier` in the current directory. A database belongs to one source root.
+```text
+uploads.md:1-2  1.4269  Retry failed uploads after 30 seconds.
+```
 
-The CLI stores analyzed terms and file locations as it scans. A refresh checks
-each file against its saved rows and stages changed terms in SQLite. It needs
-one byte per document slot to track removals. Allow temporary disk space and
-run one refresh at a time. Only editable search and `freeze` need the full
-inverted index in memory. A new editable search process rebuilds it from the
-saved terms. Use `--stdin` to share this work across queries.
-
-`freeze` writes a new file with the search index, original folder path, line
-ranges and previews. You can run `search` or `status` on this file alone.
-Use `--snapshot` with a file or `--db` with a directory. The snapshot keeps
-the old paths and previews after you edit or move the source files. Run
-`index` again and export to a new name when you want an updated copy.
+The match is in lines 1–2 of <a href="./examples/notes/uploads.md">uploads.md</a>.
+The number after the range is the score for this query. Try `복구`, `東京`,
+`上海` or `alertas` on the same index. IndexPier matches words and character
+sequences within the text. It does not translate queries.
 
 **Search from Python**
 
@@ -54,116 +40,54 @@ the old paths and previews after you edit or move the source files. Run
 from tempfile import TemporaryDirectory
 from indexpier import Index
 
+texts = ["Retry failed uploads", "Back up the database"]
 with TemporaryDirectory() as folder, Index(folder) as index:
-    index.build(["cache incident", "release notes", "東京駅"])
-    hit = index.search("cache", limit=1)[0]
-    print(hit.document_id, hit.score)
-    index.replace(hit.document_id, "recovered")
-    ids = index.apply({1: None}, additions=["서울 복구"])
-    index.open()  # Reload the committed index.
-    assert index.search("서울")[0].document_id == ids.start
-    assert not index.search("cache")
+    index.build(texts)
+    hit = index.search("retry", limit=1)[0]
+    print(texts[hit.document_id])  # Retry failed uploads
 ```
 
-- `build(texts)` replaces a database. Each text gets its zero-based position
-  as its ID. Use `open()` to load a database that already exists. The default
-  codec is zlib. Use `codec="zstd"` with CPython 3.14 or later for Zstandard.
-- `search(query, limit=7)` returns a list of `Hit(document_id, score)`.
-  A higher score ranks first. The lower ID wins a tie. A score is local to
-  the query. Search uses normalized terms, English stemming and character
-  features for CJK text. Select `Index(folder, method="cjk")` to turn off
-  English stemming. Use the same method when you reopen the database.
-- `append(text)` returns an ID. `replace(id, text)` and `delete(id)` commit
-  immediately. Use `apply(changes, additions=...)` for one atomic batch.
-  Use `None` for a deletion. The return value is a range of new IDs.
-- Keep original texts and their IDs in your application. The Python index
-  stores terms in `live.sqlite`. The CLI stores its own index, paths, line
-  ranges and previews in `files.sqlite`. Treat both as sensitive data.
-- Use one handle per thread. Readers keep a snapshot. After another writer
-  commits, call `open()` to refresh it. A stale writer cannot overwrite edits.
-- `compact()` rebuilds the index and keeps deleted slots. Only opt into
-  `trim_tail=True` if future inserts may reuse deleted tail IDs.
-  `compact(preserve_ids=False, vacuum=False)` returns a mapping from new ID to
-  old ID. Back up the application mapping first. Save the new mapping before
-  you call `vacuum()`. SQLite commits before the mapping reaches the caller.
-  A crash in this interval requires recovery from an external backup.
+Keep the original texts in your application. Use `replace`, `append` or
+`delete` to change the index. Use `apply` for a batch of changes.
 
-**Use less memory for repeated reads**
+**Choose how to read the index**
 
-Use `Index` for edits. Each open handle keeps the full inverted index in RAM.
-If a service has many readers, call `freeze()` once. Each `Snapshot` loads
-only the posting lists needed by the query. It returns the same ordered IDs
-and scores for that version. Python exports do not include a file catalog.
-For file paths and previews, use the CLI to create the snapshot.
+- **Editable.** Run `indexpier index examples/notes` again after edits.
+  A search opens the full inverted index in memory. Use `--stdin` to run
+  several queries in one process.
+- **Read-only.** Export a fixed version with `freeze`. A reader loads the
+  lists of matching document IDs as it needs them. Export to a new file
+  when you want to include changes.
 
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from indexpier import Index, Snapshot
-
-with TemporaryDirectory() as folder:
-    path = Path(folder) / "v1.sqlite"
-    with Index(folder) as index:
-        index.build(["redis recovery", "release notes"])
-        expected = index.search("redis")
-        index.freeze(path)
-    with Snapshot(path) as reader:
-        assert reader.search("redis") == expected
+```sh
+indexpier freeze .indexpier/v1.sqlite
+printf 'retry\n東京\n' | indexpier search --snapshot .indexpier/v1.sqlite --stdin
 ```
 
-- The destination directory must exist. Choose a new file name each time.
-  The reader keeps that version until you open another file. Treat this
-  copy as sensitive data. It does not need the original database for search.
-- Budget for the full editable index during export. If you keep both files,
-  add their sizes. The snapshot cannot accept edits. It can take longer
-  to search many common words for the first time.
-- `Snapshot(path, cache_bytes=16 << 20)` sets a 16 MiB target for cached
-  postings. It does not limit process RAM. Each reader also needs lengths,
-  scores, SQLite pages and temporary space. It evicts terms after a query.
-  A value of zero drops all terms after each query. Each uncompressed
-  snapshot array must fit in 256 MiB.
+The default index directory is `.indexpier`. Use a separate `--db` directory
+for each source folder. Keep index files private. CLI exports include the
+original folder path and text previews.
 
-**Memory and search time**
+**Memory and time for one million passages**
 
-On an Apple M4, we searched one million synthetic documents with the
-Python API at `aa2c849`. After 768 queries, median process RSS was 491.6 MB
-for the editable reader and 76.4 MB for the read-only reader. The queries
-took 30.2 ms and 36.0 ms respectively, excluding startup. Three extra queries
-with terms in every document brought read-only RSS to 144.6 MB.
-The export process peaked at 603.0 MB, including the benchmark code.
+<p align="center">
+  <img src="./docs/figures/cli.svg" alt="Peak RSS and elapsed time. Index 71.5 MB in 7.58 s. Export 517.8 MB in 4.24 s. Editable search 490.4 MB in 1.31 s. Read-only search 77.1 MB in 0.20 s.">
+</p>
 
-These numbers cover three fresh readers per mode and one export on one Mac. See the
-<a href="https://github.com/IndexPier/indexpier-bench/tree/abc65890e7000cbeb6e4c028392e81d745d3fc20/results/standalone">measurements and reproduction steps</a>
-for sustained search, other collections, Lucene, Tantivy and SQLite FTS5.
+IndexPier 0.1.0a4 on one Apple M4. We used 1,000 generated files and ran
+each command four times. The chart shows the median peak resident memory
+(RSS) and median elapsed time. Each search command ran **768 queries**
+in one process. Times include startup and output.
 
-We also measured the CLI on 1,000 generated files with one million short
-passages. From 0.1.0a3 to 0.1.0a4, the median peak RSS of `index` fell from
-972.6 to 71.5 MB. An unchanged refresh fell from 901.0 to 55.7 MB. Each
-version ran four times. In 0.1.0a4, `freeze` still peaked at 517.8 MB.
-For 768 queries in one CLI process, the peaks were 490.4 MB with `--db`
-and 77.1 MB with `--snapshot`. The files used 274.5 and 218.8 MB respectively.
-See the <a href="https://github.com/IndexPier/indexpier-bench/blob/bench/standalone-scale/results/standalone/cli.csv">per-command results</a>.
+Peak RSS was **490.4 MB** for editable search and **77.1 MB** for read-only
+search. Exporting the read-only file took **517.8 MB**. For frequent edits,
+keep a Python reader open to avoid repeated startup.
 
-**File search limits**
+<a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/cli.csv">Command data</a> · <a href="https://github.com/IndexPier/indexpier-bench/blob/44c94495b5fe597091057cbc7ca9433379155e78/results/standalone/README.md">Method and comparisons with Lucene, Tantivy and SQLite FTS5</a>
+(require access to the benchmark repository).
 
-The CLI searches UTF-8 text, Markdown and common source files in 32-line
-passages. Each match shows its relative path, one-based line range, score
-and first nonempty line (up to 140 characters). A preview can start before
-the matching word. Use `--json` for structured output. Use `--stdin` to
-keep one reader open and get one JSON object per line.
+---
 
-Hidden paths, symbolic links, common build and dependency directories are
-excluded. The scanner uses .gitignore and .indexpierignore rules in each
-directory. Nested rules cannot restore a parent exclusion. The `skipped`
-counter covers candidate files with invalid UTF-8, NUL bytes or more than
-2 MiB. See src/indexpier/_files.py for the extension list. Check the
-selected root and ignore rules before indexing. Keep the database out of
-shared folders and source control. There is no OCR, PDF reader or file watcher.
-
-**Development**
-
-Run `python -m unittest discover -s tests` after installation. Reinstall after
-editing the C++ extension. The starting point was IndexPier/indexpier-bench
-at commit `1662530`. Benchmarks and competitor dependencies stay in that
-repository. Search latency excludes startup only when you reuse a reader.
-RAM, file size and startup time are separate costs.
+**Private alpha.** Install from this checkout. There is no registry release
+or open-source license yet. See the <a href="./docs/guide.md">user guide</a>
+for supported files, updates, storage limits and recovery.

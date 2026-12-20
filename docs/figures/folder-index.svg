@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 724 262" width="724" height="262" role="img" aria-labelledby="title description">
+  <title id="title">IndexPier CLI · Folder search</title>
+  <desc id="description">Index a folder in files.sqlite, then use --db to search it. The freeze command exports a separate v1.sqlite file. Use --snapshot to search that fixed version.</desc>
+  <rect width="724" height="262" rx="14" fill="#eaf5ef"/>
+  <g fill="none" stroke="#12665c" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M137 66H228m-8-7 8 7-8 7M417 66H569m-8-7 8 7-8 7M325 106V158m-7-8 7 8 7-8M417 196H640Q649 196 649 187V106m-7 8 7-8 7 8"/>
+  </g>
+  <g stroke="#a4c9bf" stroke-width="1.5" fill="#fff">
+    <rect x="22" y="28" width="115" height="76" rx="10"/>
+    <rect x="234" y="28" width="183" height="76" rx="10"/>
+  </g>
+  <rect x="234" y="164" width="183" height="70" rx="10" fill="#aff0d5" stroke="#68b799" stroke-width="1.5"/>
+  <rect x="575" y="28" width="127" height="76" rx="10" fill="#062a34"/>
+  <g stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" stroke="#12665c" fill="none">
+    <path d="M66 63V44H76L80 48H93V63ZM66 52H93"/>
+    <path d="M313 47V60a12 4 0 0 0 24 0V47m-24 6a12 4 0 0 0 24 0"/>
+    <ellipse cx="325" cy="47" rx="12" ry="4"/>
+    <path d="M315 176H329L335 182V196H315ZM329 176V182H335m-15 5h10m-10 4h6"/>
+    <g stroke="#71e6c2">
+      <circle cx="636" cy="51" r="8.5"/>
+      <path d="M642 57L650 65"/>
+    </g>
+  </g>
+  <g font-family="ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-size="20" text-anchor="middle" fill="#062a34">
+    <g font-weight="600">
+      <text x="79" y="90">notes/</text>
+      <text x="325" y="90">files.sqlite</text>
+      <text x="325" y="221">v1.sqlite</text>
+      <text x="639" y="90" fill="#fff4dd">search</text>
+    </g>
+    <g fill="#0b5b53">
+      <text x="182" y="51">index</text>
+      <text x="375" y="141">freeze</text>
+      <text x="494" y="51">--db</text>
+      <text x="530" y="181">--snapshot</text>
+    </g>
+  </g>
+</svg>
