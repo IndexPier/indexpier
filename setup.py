@@ -7,5 +7,6 @@ if sys.implementation.name != "cpython" or sys.byteorder != "little":
 
 setup(ext_modules=[Extension(
     "indexpier._native", ["src/indexpier/_native.cpp"], language="c++",
+    depends=["src/indexpier/_mapped.hpp"],
     extra_compile_args=["-std=c++17", "-O3", "-ffp-contract=off"],
 )])

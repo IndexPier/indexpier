@@ -7,6 +7,7 @@ import sqlite3
 import sys
 
 from ._files import export, lookup, reader, status, sync
+from ._snapshot import FORMATS
 
 
 def _display(text):
@@ -48,7 +49,9 @@ def main(argv=None):
     build = commands.add_parser("index", parents=[common], help="create or refresh a folder index")
     build.add_argument("folder", type=Path)
     freeze = commands.add_parser("freeze", parents=[common], help="export a read-only folder index")
-    freeze.add_argument("destination", type=Path, help="a new SQLite file, including paths and previews")
+    freeze.add_argument("destination", type=Path, help="a new file, including paths and previews")
+    freeze.add_argument("--format", choices=FORMATS, default="sqlite",
+                        help="sqlite (default), mapped, or compact with compressed word pairs")
     info = commands.add_parser("status", parents=[common], help="show the source and snapshot size")
     search = commands.add_parser("search", parents=[common], help="return matching file and line ranges")
     for command in (info, search):
@@ -84,7 +87,7 @@ def main(argv=None):
             return 0
         with reader(database, snapshot=snapshot, metadata_only=args.command == "status") as idx:
             if args.command == "freeze":
-                _print(export(idx, args.destination), args.json)
+                _print(export(idx, args.destination, format=args.format), args.json)
             elif args.command == "status":
                 _print(status(idx), args.json)
             elif args.stdin:

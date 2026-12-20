@@ -1,3 +1,5 @@
 include README.ko.md CONTRIBUTING.md
+include src/indexpier/_mapped.hpp
 recursive-include docs *.md *.svg *.jpg *.png
 recursive-include examples/notes *.md
+recursive-include tests *.py

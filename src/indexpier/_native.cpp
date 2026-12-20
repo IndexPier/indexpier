@@ -295,6 +295,39 @@ public:
 
 enum class Kind { Word, Hangul, Character, Pair };
 
+// Each reader uses the same score parameters and operation order. The word
+// bonus uses the IDF before the exponent. Store a single normalization scale
+// per family and document when the term frequency is one.
+struct Norm {
+    double k, b;
+    double scale(Id frequency, Id length, double average) const {
+        const double norm = k * (1 - b + b * length / average);
+        return (frequency * (k + 1)) / (frequency + norm);
+    }
+};
+constexpr Norm norms[] = {{.7, .9}, {.5, .9}, {1.2, .75}};
+
+struct Weights {
+    double idf, weight;
+    Id family;
+
+    Weights(Kind type, size_t live, size_t df) {
+        const double raw = std::log((live - df + .5) / (df + .5));
+        idf = raw > 0 ? raw : 1e-6;
+        weight = idf;
+        family = 2;
+        switch (type) {
+            case Kind::Word: weight = std::pow(weight, 1.25); family = 0; break;
+            case Kind::Hangul: family = 1; break;
+            case Kind::Character: weight *= .5; break;
+            case Kind::Pair: break;
+        }
+    }
+    float score(Id freq, Id length, double average) const {
+        return static_cast<float>(weight * norms[family].scale(freq, length, average));
+    }
+};
+
 struct Term {
     const std::string *name;
     Id ordinal;
@@ -382,6 +415,46 @@ struct Hit {
 
 static bool better(const Hit &a, const Hit &b) {
     return a.value > b.value || (a.value == b.value && a.doc < b.doc);
+}
+
+static std::vector<Hit> top_hits(const std::vector<double> &scores, size_t k,
+                                 const std::vector<Id> *candidates = nullptr) {
+    if (!k) return {};
+    if (candidates || k > 64) {
+        std::vector<Hit> best;
+        if (candidates) {
+            best.reserve(candidates->size());
+            for (Id id : *candidates) best.push_back({id, scores[id]});
+        } else {
+            for (Id j = 0; j < scores.size(); ++j)
+                if (scores[j] > 0) best.push_back({j, scores[j]});
+        }
+        k = std::min(k, best.size());
+        std::partial_sort(best.begin(), best.begin() + k, best.end(), better);
+        best.resize(k);
+        return best;
+    }
+    // IDs increase, so equal scores never displace an earlier hit.
+    Hit top[64] = {};
+    for (size_t j = 0; j < scores.size();) {
+        const double floor = top[k-1].value;
+        if (scores.size() - j >= 8) {
+            const auto *s = scores.data() + j;
+            const bool any = (s[0] > floor) | (s[1] > floor) | (s[2] > floor) | (s[3] > floor)
+                           | (s[4] > floor) | (s[5] > floor) | (s[6] > floor) | (s[7] > floor);
+            if (!any) { j += 8; continue; }
+        }
+        const size_t id = j++;
+        if (scores[id] <= floor) continue;
+        size_t p = k - 1;
+        while (p && scores[id] > top[p-1].value) {
+            top[p] = top[p-1];
+            --p;
+        }
+        top[p] = {static_cast<Id>(id), scores[id]};
+    }
+    while (k && !top[k-1].value) --k;
+    return std::vector<Hit>(top, top+k);
 }
 
 // SQLite returns owned bytes. Copy only after checking their size. Never
@@ -602,8 +675,8 @@ struct Index {
 
     // Generate CJK features without allocating an intermediate Python
     // string for each character pair.
-    template<class Emit>
-    Id walk(PyObject *runs, bool searching, bool insert, Emit emit) {
+    template<class Source, class Emit>
+    static Id walk(Source &source, PyObject *runs, bool searching, bool insert, Emit emit) {
         if (runs == Py_None) return missing;
         if (!PyList_CheckExact(runs)) throw std::invalid_argument("expected a list of runs");
         uint64_t count = 0;
@@ -620,18 +693,18 @@ struct Index {
                 Py_ssize_t size;
                 const char *utf8 = PyUnicode_AsUTF8AndSize(s, &size);
                 if (!utf8) throw std::invalid_argument("invalid UTF-8 word");
-                emit(word(std::string_view(utf8, size), insert));
+                emit(source.word(std::string_view(utf8, size), insert));
                 ++count;
                 continue;
             }
             if (!searching || n == 1) {
                 for (Py_ssize_t j = 0; j < n; ++j)
-                    emit(character(PyUnicode_READ(kind, data, j), 0, insert));
+                    emit(source.character(PyUnicode_READ(kind, data, j), 0, insert));
                 count += n;
             }
             for (Py_ssize_t j = 1; j < n; ++j) {
                 auto right = PyUnicode_READ(kind, data, j);
-                emit(character(left, right, insert));
+                emit(source.character(left, right, insert));
                 extra |= !hangul(left);
                 left = right;
             }
@@ -644,8 +717,8 @@ struct Index {
                 for (Py_ssize_t j = 1; j < PyUnicode_GET_LENGTH(s); ++j) {
                     auto a = PyUnicode_READ_CHAR(s, j - 1);
                     if (!hangul(a)) {
-                        emit(character(a, 0, false));
-                        emit(character(PyUnicode_READ_CHAR(s, j), 0, false));
+                        emit(source.character(a, 0, false));
+                        emit(source.character(PyUnicode_READ_CHAR(s, j), 0, false));
                     }
                 }
             }
@@ -677,7 +750,7 @@ struct Index {
     Id visit(Id doc, PyObject *runs, bool adding, std::vector<Term *> &touched,
              std::vector<Edge> &edges) {
         Term *left = nullptr;
-        return walk(runs, false, adding, [&](Term *t) {
+        return walk(*this, runs, false, adding, [&](Term *t) {
             if (!t) throw std::invalid_argument("unknown previous term");
             if (!t->before && !t->after) touched.push_back(t);
             ++(adding ? t->after : t->before);
@@ -851,17 +924,8 @@ struct Index {
         if (cache.generation == generation) return;
         const size_t df = t.rows.size();
         const double avg = total ? static_cast<double>(total) / live : 1.;
-        const double raw = std::log((live - df + .5) / (df + .5));
-        cache.idf = std::max(1e-6, raw);
-        double idf = raw > 0 ? raw : 1e-6, k = 1.2, b = .75;
-        // Same order of operations and FP32 rounding as evidence_weights.parameters
-        // and ImpactIndex.build. The pair bonus uses the original IDF.
-        switch (t.type) {
-            case Kind::Word: idf = std::pow(idf, 1.25); k = .7; b = .9; break;
-            case Kind::Hangul: k = .5; b = .9; break;
-            case Kind::Character: idf *= .5; break;
-            case Kind::Pair: break;
-        }
+        const Weights weights(t.type, live, df);
+        cache.idf = std::max(1e-6, weights.idf);
         const auto n = lengths.size();
         // Dense lists use a single array addressed by document ID. Sparse
         // lists have one score per posting. Reuse either one across queries.
@@ -880,8 +944,7 @@ struct Index {
             const Id p = t.rows[j];
             const Id doc = p >> shift;
             const Id freq = t.wide ? (*t.wide)[j] : p & 255;
-            const double norm = k * (1 - b + b * lengths[doc] / avg);
-            cache.values[dense ? doc : j] = static_cast<float>(idf * ((freq * (k + 1)) / (freq + norm)));
+            cache.values[dense ? doc : j] = weights.score(freq, lengths[doc], avg);
         }
         cache.generation = generation;
     }
@@ -894,7 +957,7 @@ struct Index {
         std::vector<std::pair<Term *, Term *>> bonus;
         std::unordered_set<uint64_t> seen;
         Term *left = nullptr;
-        walk(features, true, false, [&](Term *t) {
+        walk(*this, features, true, false, [&](Term *t) {
             if (t && t->seen != query) {
                 refresh(*t);
                 selected.push_back(t);
@@ -973,42 +1036,7 @@ struct Index {
                     scores[static_cast<Id>(*it)] += value;
             }
         }
-        std::vector<Hit> best;
-        k = std::min<size_t>(k, live);
-        if (sparse || k > 64) {
-            if (sparse) {
-                best.reserve(candidates.size());
-                for (Id id : candidates) best.push_back({id, scores[id]});
-            } else {
-                for (Id j = 0; j < scores.size(); ++j)
-                    if (scores[j] > 0) best.push_back({j, scores[j]});
-            }
-            k = std::min(k, best.size());
-            std::partial_sort(best.begin(), best.begin() + k, best.end(), better);
-            best.resize(k);
-            return best;
-        }
-        // IDs increase, so equal scores never displace an earlier hit.
-        Hit top[64] = {};
-        for (size_t j = 0; j < scores.size();) {
-            const double floor = top[k-1].value;
-            if (scores.size() - j >= 8) {
-                const auto *s = scores.data() + j;
-                const bool any = (s[0] > floor) | (s[1] > floor) | (s[2] > floor) | (s[3] > floor)
-                               | (s[4] > floor) | (s[5] > floor) | (s[6] > floor) | (s[7] > floor);
-                if (!any) { j += 8; continue; }
-            }
-            const size_t id = j++;
-            if (scores[id] <= floor) continue;
-            size_t p = k - 1;
-            while (p && scores[id] > top[p-1].value) {
-                top[p] = top[p-1];
-                --p;
-            }
-            top[p] = {static_cast<Id>(id), scores[id]};
-        }
-        while (k && !top[k-1].value) --k;
-        return std::vector<Hit>(top, top+k);
+        return top_hits(scores, k, sparse ? &candidates : nullptr);
     }
 };
 
@@ -1137,6 +1165,19 @@ struct CallbackScope {
     }
 };
 
+static PyObject *hit_list(const std::vector<Hit> &best) {
+    auto *out = PyList_New(static_cast<Py_ssize_t>(best.size()));
+    if (!out) return nullptr;
+    for (size_t j = 0; j < best.size(); ++j) {
+        auto *item = Py_BuildValue("(Id)", best[j].doc, best[j].value);
+        if (!item) { Py_DECREF(out); return nullptr; }
+        PyList_SET_ITEM(out, static_cast<Py_ssize_t>(j), item);
+    }
+    return out;
+}
+
+#include "_mapped.hpp"
+
 static PyObject *snapshot(PyObject *, PyObject *args) {
     PyObject *obj, *put, *put_block;
     if (!PyArg_ParseTuple(args, "OOO:snapshot", &obj, &put, &put_block)) return nullptr;
@@ -1235,15 +1276,7 @@ static PyObject *rank(PyObject *, PyObject *args) {
     }
     CallbackScope guard(*idx, lookup);
     try {
-        auto best = idx->rank(features, k > 0 ? static_cast<size_t>(k) : 0);
-        auto *out = PyList_New(static_cast<Py_ssize_t>(best.size()));
-        if (!out) return nullptr;
-        for (size_t j = 0; j < best.size(); ++j) {
-            auto *item = Py_BuildValue("(Id)", best[j].doc, best[j].value);
-            if (!item) { Py_DECREF(out); return nullptr; }
-            PyList_SET_ITEM(out, static_cast<Py_ssize_t>(j), item);
-        }
-        return out;
+        return hit_list(idx->rank(features, k > 0 ? static_cast<size_t>(k) : 0));
     } catch (const PythonError &) {
         return nullptr;
     } catch (const std::bad_alloc &) {
@@ -1261,6 +1294,9 @@ static PyMethodDef methods[] = {
     {"load_block", load_block, METH_VARARGS, "Append v1 rows from one UTF-8 block."},
     {"trim", trim, METH_O, "Release unused posting capacity."},
     {"finish", finish, METH_O, "Sort and deduplicate word pairs."},
+    {"write_mapped", mapped::write, METH_VARARGS, "Write a memory-mapped snapshot."},
+    {"mapped_info", mapped::info, METH_VARARGS, "Validate the memory-mapped file header."},
+    {"mapped_rank", mapped::rank, METH_VARARGS, "Read matching terms from a mapped snapshot."},
     {"snapshot", snapshot, METH_VARARGS, "Stream a read-only copy of the postings."},
     {"reader", reader, METH_VARARGS, "Open a read-only index with lazy term lookup."},
     {"rank", rank, METH_VARARGS, "Rank analyzed terms and adjacency features."},

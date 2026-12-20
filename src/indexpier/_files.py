@@ -211,10 +211,14 @@ def sync(folder, database):
         return dict(**stats, **changes, passages=len(idx), bytes=idx.index_bytes)
 
 
-def export(idx, destination):
-    """Publish rankings and their matching path catalog in one SQLite file."""
+def export(idx, destination, *, format="sqlite"):
+    """Publish rankings and their matching path catalog in a single file."""
     def copy_catalog(out):
         with _catalog(idx) as db:
+            if format != "sqlite":
+                from ._mapped_catalog import write
+
+                return write(out, db, idx.slots, len(idx), idx._version)
             root, = db.execute("SELECT root FROM source").fetchone()
             out.execute("CREATE TABLE source(root TEXT NOT NULL, revision INTEGER NOT NULL)")
             out.execute("INSERT INTO source VALUES (?,?)", (root, idx._version))
@@ -225,15 +229,21 @@ def export(idx, destination):
             if copied.rowcount != len(idx):
                 raise ValueError("the file catalog is incomplete")
 
-    freeze(idx, destination, before_commit=copy_catalog)
+    freeze(idx, destination, format=format, before_commit=copy_catalog)
     return dict(snapshot=str(destination), revision=idx._version, passages=len(idx),
-                bytes=destination.stat().st_size)
+                bytes=destination.stat().st_size, format=format)
 
 
 @contextmanager
 def reader(database, *, snapshot=None, metadata_only=False):
     if snapshot is not None:
         with Snapshot(snapshot) as idx:
+            if idx.format != "sqlite":
+                from ._mapped_catalog import Catalog
+
+                idx._folder = Catalog(idx)
+                yield idx
+                return
             tables = idx._db.execute("SELECT name FROM sqlite_master WHERE type='table' "
                                      "AND name IN ('source','passages')").fetchall()
             if len(tables) != 2:
@@ -256,26 +266,40 @@ def reader(database, *, snapshot=None, metadata_only=False):
 
 
 def status(idx):
+    if isinstance(idx, Snapshot) and idx.format != "sqlite":
+        folder = idx._folder
+        return dict(root=folder.root, files=folder.files, passages=len(idx), bytes=len(idx._index),
+                    revision=folder.revision, readonly=True, format=idx.format)
     with _catalog(idx) as db:
         root, = db.execute("SELECT root FROM source").fetchone()
         files, = db.execute("SELECT count(DISTINCT path) FROM passages").fetchone()
         if isinstance(idx, Snapshot):
             revision, = db.execute("SELECT revision FROM source").fetchone()
             return dict(root=root, files=files, passages=len(idx), bytes=idx.path.stat().st_size,
-                        revision=revision, readonly=True)
+                        revision=revision, readonly=True, format=idx.format)
         return dict(root=root, files=files, passages=len(idx), bytes=idx.index_bytes,
                     revision=idx._version, codec=idx.codec)
 
 
 def lookup(idx, query, limit):
     hits = idx.search(query, limit)
+    if isinstance(idx, Snapshot) and idx.format != "sqlite":
+        return _results(hits, idx._folder.root, idx._folder.row)
     with _catalog(idx) as db:
         root, = db.execute("SELECT root FROM source").fetchone()
-        results = []
-        for i, score in hits:
-            row = db.execute("SELECT path,line,end_line,preview FROM passages WHERE id=?", (i,)).fetchone()
-            if row is None:
-                raise ValueError("the file catalog is incomplete")
-            path, line, end, preview = row
-            results.append(dict(path=path, line=line, end_line=end, score=score, preview=preview))
-        return dict(root=root, hits=results)
+
+        def row(i):
+            return db.execute("SELECT path,line,end_line,preview FROM passages WHERE id=?", (i,)).fetchone()
+
+        return _results(hits, root, row)
+
+
+def _results(hits, root, fetch):
+    results = []
+    for i, score in hits:
+        row = fetch(i)
+        if row is None:
+            raise ValueError("the file catalog is incomplete")
+        path, line, end, preview = row
+        results.append(dict(path=path, line=line, end_line=end, score=score, preview=preview))
+    return dict(root=root, hits=results)

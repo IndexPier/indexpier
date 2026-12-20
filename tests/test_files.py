@@ -67,6 +67,55 @@ class FolderTests(unittest.TestCase):
                          (1, 2, 2, True))
         self.assertFalse(self.folder.exists())
 
+    def test_mapped_folders_keep_the_catalog_and_deleted_ids(self):
+        note = self.folder / "a.txt"
+        note.write_text("discard")
+        (self.folder / "東京 #2.txt").write_text("東京駅\n" + "\n"*31 + "서울 복구")
+        self.run_cli("index", str(self.folder))
+        note.unlink()
+        (self.folder / "retry.md").write_text("retry the task")
+        self.run_cli("index", str(self.folder))
+        queries = "retry the\n서울\n東京\ndiscard\nmissing\n"
+        with patch("sys.stdin", StringIO(queries)):
+            expected = self.run_cli("search", "--stdin")
+        for fmt in ("mapped", "compact"):
+            file = self.root / fmt
+            saved = self.run_cli("freeze", str(file), "--format", fmt)[0]
+            self.assertEqual(saved["format"], fmt)
+            self.assertEqual(saved["bytes"], file.stat().st_size)
+        self.folder.rename(self.root / "offline")
+        for fmt in ("mapped", "compact"):
+            file = self.root / fmt
+            with patch("sys.stdin", StringIO(queries)):
+                actual = self.invoke("search", "--stdin", "--snapshot", str(file))
+            self.assertEqual(expected, actual)
+            info = self.invoke("status", "--snapshot", str(file))[0]
+            self.assertEqual((info["files"], info["passages"], info["revision"], info["format"]),
+                             (2, 3, 2, fmt))
+            self.assertTrue(info["readonly"])
+
+    def test_empty_mapped_folder_and_missing_or_broken_catalog(self):
+        from struct import pack_into, unpack_from
+
+        sync(self.folder, self.db)
+        file = self.root / "empty"
+        self.run_cli("freeze", str(file), "--format", "compact")
+        with reader(self.db, snapshot=file) as view:
+            self.assertEqual(status(view)["files"], 0)
+            self.assertEqual(lookup(view, "anything", 1)["hits"], [])
+        with Index(self.db) as idx:
+            idx.build(["hello"])
+            plain = self.root / "plain"
+            idx.freeze(plain, format="mapped")
+        with self.assertRaisesRegex(ValueError, "no file catalog"), reader(self.db, snapshot=plain):
+            pass
+        data = bytearray(file.read_bytes())
+        start, = unpack_from("<I", data, 24)
+        pack_into("<I", data, start + 12, 2**32 - 1)
+        file.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "invalid folder catalog"), reader(self.db, snapshot=file):
+            pass
+
     def test_freeze_cannot_publish_a_stale_or_incomplete_catalog(self):
         note = self.folder / "file.txt"
         note.write_text("initial")
@@ -75,13 +124,15 @@ class FolderTests(unittest.TestCase):
         with reader(self.db) as stale:
             note.write_text("updated")
             sync(self.folder, self.db)
-            with self.assertRaisesRegex(RuntimeError, "changed"):
-                export(stale, snap)
+            for fmt in ("sqlite", "mapped", "compact"):
+                with self.assertRaisesRegex(RuntimeError, "changed"):
+                    export(stale, snap, format=fmt)
         self.assertFalse(snap.exists())
         with reader(self.db) as idx:
             idx._db.execute("DELETE FROM passages")
-            with self.assertRaisesRegex(ValueError, "incomplete"):
-                export(idx, snap)
+            for fmt in ("sqlite", "mapped", "compact"):
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    export(idx, snap, format=fmt)
         self.assertFalse(snap.exists())
 
     def test_freeze_empty_folder_and_bad_inputs(self):

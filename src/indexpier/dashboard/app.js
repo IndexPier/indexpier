@@ -107,7 +107,7 @@ function describe() {
     return;
   }
   set("folder", info.name);
-  set("mode", t(info.mode));
+  set("mode", info.format ? `${t(info.mode)} · ${info.format}` : t(info.mode));
   set("revision", t("revision") + " " + info.revision);
   set("files", format(info.files));
   set("passages", format(info.passages));

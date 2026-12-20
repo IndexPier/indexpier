@@ -1,4 +1,4 @@
-"""Read-only search with a SQLite lookup on each term-cache miss."""
+"""Publish and open SQLite and memory-mapped read-only snapshots."""
 
 from contextlib import closing
 import os
@@ -12,6 +12,7 @@ from ._analysis import Analyzer
 from .index import Hit, _sqlite_uri
 
 FORMAT = "indexpier-snapshot-1"
+FORMATS = ("sqlite", "mapped", "compact")
 MAX_ARRAY = 256 << 20
 
 
@@ -40,17 +41,33 @@ def _unpack(blob):
     raise ValueError("invalid snapshot array")
 
 
-def freeze(index, target, *, before_commit=None):
+def freeze(index, target, *, format="sqlite", before_commit=None):
     """Publish one complete file. Never replace a path or follow a final symlink."""
     from tempfile import TemporaryDirectory
 
     index._maintenance_db()
+    if format not in FORMATS:
+        raise ValueError("expected sqlite, mapped or compact")
     dest = Path(target).absolute()
     if os.path.lexists(dest):
         raise FileExistsError(dest)
     with TemporaryDirectory(dir=dest.parent) as folder:
-        temp = Path(folder) / "snapshot.sqlite"
+        temp = Path(folder) / "snapshot"
         temp.touch(mode=0o600)
+        if format != "sqlite":
+            with temp.open("r+b") as stream:
+                _native.write_mapped(index._index, stream, format == "compact",
+                                     index.analyzer.name == "cjk")
+                if before_commit is not None:
+                    before_commit(stream)
+                    size = stream.tell()
+                    if size >= 1 << 32:
+                        raise ValueError("mapped snapshots must be smaller than 4 GiB, use sqlite")
+                    # Last header field includes the optional folder catalog.
+                    stream.seek(28)
+                    stream.write(size.to_bytes(4, "little"))
+            os.link(temp, dest)
+            return
         with closing(sqlite3.connect(temp)) as db, db:
             db.execute("CREATE TABLE meta (format TEXT, analyzer TEXT, live INTEGER, lengths BLOB)")
             db.execute("CREATE TABLE terms (name BLOB PRIMARY KEY, ordinal INTEGER, "
@@ -75,13 +92,39 @@ def freeze(index, target, *, before_commit=None):
         os.link(temp, dest)
 
 
-class Snapshot:
-    """Search a read-only copy of a committed index. Use one handle per thread.
+def _map(stream):
+    import mmap
 
-    Only document lengths and a working set of terms stay in memory. cache_bytes
-    is an approximate posting budget. It excludes scratch space and SQLite.
-    A query can exceed it. After ranking, the reader evicts the least recently
-    used terms until the estimate fits the budget.
+    if os.fstat(stream.fileno()).st_size >= 1 << 32:
+        raise ValueError("invalid mapped snapshot size")
+    mapping = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+    try:
+        flags, slots, live, pairs, terms, end, scratch = _native.mapped_info(mapping)
+        analyzer = Analyzer("cjk" if flags & 2 else "multilingual")
+        compact = bool(flags & 1)
+        # Limit this hint to complete pages of compressed word pairs. Other
+        # sections benefit from the operating system's default read-ahead.
+        if compact and hasattr(mapping, "madvise") and hasattr(mmap, "MADV_RANDOM"):
+            page = mmap.PAGESIZE
+            start = (pairs + page - 1) // page * page
+            stop = terms // page * page
+            if stop > start:
+                try:
+                    mapping.madvise(mmap.MADV_RANDOM, start, stop - start)
+                except (OSError, ValueError):
+                    pass  # This optimization is optional on every platform.
+        return mapping, scratch, analyzer, slots, live, end, "compact" if compact else "mapped"
+    except BaseException:
+        mapping.close()
+        raise
+
+
+class Snapshot:
+    """Search a trusted, immutable export. Use one handle per thread.
+
+    cache_bytes sets the approximate SQLite posting budget after a query.
+    It excludes scratch space and SQLite. For mapped and compact snapshots
+    the operating system manages file pages. Never modify a mapped file.
     """
 
     def __init__(self, path: str | os.PathLike, *, cache_bytes: int = 16 << 20):
@@ -89,6 +132,17 @@ class Snapshot:
             raise ValueError("cache_bytes must be a non-negative integer")
         self.path = Path(path).resolve()
         self._owner = get_ident()
+        self.format = "sqlite"
+        self._db = None
+        if self.path.is_file():
+            with self.path.open("rb") as stream:
+                magic = stream.read(4)
+                if magic == b"IPR1":
+                    (self._index, self._scratch, self.analyzer, self._slots, self.n,
+                     self._catalog_start, self.format) = _map(stream)
+                    return
+                if magic.startswith(b"IPR"):
+                    raise ValueError("unknown mapped snapshot version, export again")
         self._db = sqlite3.connect(_sqlite_uri(self.path) + "?mode=ro", uri=True, isolation_level=None)
         try:
             self._db.execute("PRAGMA trusted_schema=OFF")
@@ -132,10 +186,19 @@ class Snapshot:
         if get_ident() != self._owner:
             raise RuntimeError("use one snapshot per thread")
         runs = self.analyzer.runs(query)
-        hits = _native.rank(self._index, runs, min(limit, self.n), self._lookup)
+        if self.format == "sqlite":
+            hits = _native.rank(self._index, runs, min(limit, self.n), self._lookup)
+        else:
+            hits = _native.mapped_rank(self._index, self._scratch, runs, min(limit, self.n))
         return [Hit(i, score) for i, score in hits]
 
     def close(self) -> None:
-        self._db.close()
+        if self._db is not None:
+            self._db.close()
+        elif self._index is not None:
+            if get_ident() != self._owner:
+                raise RuntimeError("use one snapshot per thread")
+            self._index.close()
+            self._scratch = None
         self._index = None
         self.n = 0

@@ -55,7 +55,7 @@ def _demo(folder):
 
 
 class _View:
-    """Keep the SQLite handle and its native index on one worker across requests."""
+    """Keep the search handle on one worker across requests."""
 
     def __init__(self, database, snapshot, demo):
         self.database = database

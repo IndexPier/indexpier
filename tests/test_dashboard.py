@@ -102,6 +102,19 @@ class DashboardTests(unittest.TestCase):
             self.assertTrue(self.search(word)["hits"])
         self.assertFalse(self.db.exists())
 
+    def test_compact_snapshot_reports_its_format_without_exposing_the_root(self):
+        (self.notes / "서울.txt").write_text("서울 복구", encoding="utf-8")
+        sync(self.notes, self.db)
+        snapshot = self.root / "snapshot"
+        with reader(self.db) as idx:
+            export(idx, snapshot, format="compact")
+        self.start(snapshot=snapshot)
+        result = self.search("복구")
+        self.assertEqual(result["index"]["format"], "compact")
+        self.assertNotIn("root", result["index"])
+        self.assertEqual(result["hits"][0]["path"], "서울.txt")
+        self.assertEqual(self.request("/api/refresh", {})["index"]["passages"], 1)
+
     def test_session_boundary_and_input_validation(self):
         sync(self.notes, self.db)
         self.start()
