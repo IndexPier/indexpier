@@ -129,7 +129,7 @@ class AgentSearchTests(unittest.TestCase):
         self.write("a.md", "unique")
         sync(self.root, self.db)
         with reader(self.db) as idx, patch("indexpier._context._source",
-                                           side_effect=["unique", "changed"]):
+                                           side_effect=["unique", "changed", "changed"]):
             self.assertEqual(json.loads(context(idx, self.root, "unique", Budget())),
                              {"sources": [], "skipped": 1})
 
@@ -162,7 +162,8 @@ class AgentSearchTests(unittest.TestCase):
     def test_append_and_file_becoming_directory(self):
         note = self.write("a.txt", "available")
         sync(self.root, self.db)
-        note.write_text("available\\nwithdrawn")
+        note.write_text("available\nwithdrawn")
+        sync(self.root, self.db)
         with reader(self.db) as idx:
             self.assertFalse(json.loads(context(idx, self.root, "available -withdrawn",
                                                 Budget()))["sources"])
@@ -194,7 +195,15 @@ class AgentSearchTests(unittest.TestCase):
         self.write("b.txt", "old")
         sync(self.root, self.db)
         self.write("a.txt", "new")
-        with patch("indexpier._files._source", side_effect=["new", PermissionError()]):
+
+        from indexpier._files import _source
+
+        def fail_second(*args, **kwargs):
+            if args[-1] == "b.txt":
+                raise PermissionError
+            return _source(*args, **kwargs)
+
+        with patch("indexpier._files._source", side_effect=fail_second):
             with self.assertRaises(PermissionError):
                 sync_paths(self.root, self.db, ["a.txt", "b.txt"])
         with reader(self.db) as idx:
@@ -240,7 +249,7 @@ class AgentSearchTests(unittest.TestCase):
         self.write("fixed.txt", "constant")
         self.write("variable.md", "revised 0")
         sync(self.root, self.db)
-        barrier = Barrier(5, timeout=15)
+        barrier = Barrier(11, timeout=15)
         finished = Event()
 
         def read():
@@ -258,8 +267,8 @@ class AgentSearchTests(unittest.TestCase):
                 self.assertEqual(json.loads(packet)["sources"][0]["text"], "revised 30")
                 return status(idx)["revision"]
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            readers = [pool.submit(read) for _ in range(4)]
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            readers = [pool.submit(read) for _ in range(10)]
             barrier.wait()
             for i in range(1, 31):
                 self.write("variable.md", f"revised {i}")

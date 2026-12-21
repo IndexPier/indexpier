@@ -74,6 +74,7 @@ class FileQuery:
                 if (not isinstance(option, str) or not option.strip()
                         or len(option) > 256 or "\0" in option):
                     raise ValueError(f"invalid {name} filter")
+                option.encode()
         # Parse only complete quoted phrases. Never evaluate user regexes or
         # turn a path pattern into a filesystem path.
         for token in re.findall(r'"[^"]*"|[^"\s]+|"', query):
@@ -88,7 +89,7 @@ class FileQuery:
             elif token.startswith("ext:"):
                 self.extensions.append(token[4:])
             elif token.startswith("-") and len(token) > 1:
-                self.excluded.update(words(token[1:]))
+                self._exclude(token[1:])
             else:
                 positive.append(token)
         if path:
@@ -96,7 +97,8 @@ class FileQuery:
         if ext:
             self.extensions.append(ext)
         if exclude:
-            self.excluded.update(words(exclude))
+            self._exclude(exclude)
+        self.paths = [p.removeprefix("./") for p in self.paths]
         self.extensions = [item.lstrip(".").casefold() for item in self.extensions]
         if any(not p or p.startswith("/") or ".." in p.split("/") for p in self.paths):
             raise ValueError("expected a relative path or glob")
@@ -105,6 +107,12 @@ class FileQuery:
         self.text = " ".join(positive)
         if not self.text:
             raise ValueError("include a positive term or quoted phrase")
+
+    def _exclude(self, text):
+        terms = words(text)
+        if not terms:
+            raise ValueError("expected at least one word to exclude")
+        self.excluded.update(terms)
 
     @property
     def filtered(self):

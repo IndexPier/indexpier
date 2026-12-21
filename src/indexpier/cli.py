@@ -135,7 +135,7 @@ def main(argv=None):
         with reader(database, snapshot=snapshot, metadata_only=args.command == "status") as idx:
             def find(query):
                 if not root and not (args.path or args.ext or args.exclude or '"' in query
-                                     or any(t.startswith(("path:", "ext:", "-"))
+                                     or any(t != "-" and t.startswith(("path:", "ext:", "-"))
                                             for t in query.split())):
                     return lookup(idx, query, args.limit)
                 spec = FileQuery(query, path=args.path, ext=args.ext, exclude=args.exclude)

@@ -3,10 +3,11 @@
 from contextlib import closing
 from hashlib import sha256
 import json
-import re
 from pathlib import Path
 
+from ._catalog_search import headings, literal_ids, path_ids, title_ids
 from ._analysis import FileQuery, words
+from ._documents import FORMATS
 from ._files import CHUNK_LINES, _catalog, _source
 
 
@@ -48,6 +49,16 @@ def _fit(path, start, lines, spec, fits, *, allow_partial):
         return dict(path=path, line=start+first, end_line=start+last,
                     text="\n".join(lines[first:last+1]))
 
+    def clipped(best, text):
+        fragment = dict(best, text=text, partial=True)
+        if Path(path).suffix.lower() in FORMATS:
+            # Preserve the original locator even if it was cut off.
+            original = lines[best["line"] - start]
+            label, sep, _ = original.partition("] ")
+            if sep and label.startswith("["):
+                fragment["location"] = label[1:]
+        return fragment
+
     whole = part(0, len(lines)-1)
     # Avoid feeding arbitrarily long tokens to a subword tokenizer.
     if len(whole["text"]) <= 32768 and fits(whole):
@@ -67,7 +78,7 @@ def _fit(path, start, lines, spec, fits, *, allow_partial):
         best = part(pivot, last)
         if len(best["text"]) <= 32768 and fits(best):
             return best
-        fragment = dict(best, text=body[left:right], partial=True)
+        fragment = clipped(best, body[left:right])
         if allow_partial and len(fragment["text"]) <= 32768 and fits(fragment):
             return fragment
         return None
@@ -80,15 +91,14 @@ def _fit(path, start, lines, spec, fits, *, allow_partial):
                 break
             best = trial
         return best
-    # A fragment can lose a negation or a condition. Only use one when even
-    # the first source has no matching line that fits the entire budget.
+    # Label fragments explicitly. A clipped sentence can lose a condition.
     if not allow_partial:
         return None
     anchor = min((folded[pivot].find(t) for t in terms if t in folded[pivot]), default=0)
     width = min(32768, len(line))
     while width:
         left = min(max(0, anchor - width//4), len(line)-width)
-        trial = dict(best, text=line[left:left+width], partial=True)
+        trial = clipped(best, line[left:left+width])
         if trial["text"].strip() and fits(trial):
             return trial
         width //= 2
@@ -115,45 +125,53 @@ def _require_root(db, root):
 
 def _candidates(idx, root, spec, exhaustive):
     """Keep the native tie order. Read each window at one catalog revision."""
-    ranked = set()
     with _catalog(idx, refresh=True) as db:
         _require_root(db, root)
+
+        def row(doc):
+            found = db.execute("SELECT path,line,end_line,digest FROM passages WHERE id=?",
+                               (doc,)).fetchone()
+            if found is None:
+                raise ValueError("the file catalog is incomplete")
+            return found
+
+        emitted = set()
+        allowed = None
+        if spec.phrases:
+            allowed = literal_ids(db, spec.phrases)
+            if allowed is not None and not allowed:
+                return
+        else:
+            for doc in path_ids(idx, db, spec.text) + title_ids(db, spec.text):
+                if doc not in emitted:
+                    emitted.add(doc)
+                    yield 0., row(doc)
         for batch in idx._rank_batches(spec.text, exhaustive=exhaustive):
             for doc_id, score in batch:
-                row = db.execute("SELECT path,line,end_line,digest FROM passages WHERE id=?",
-                                 (doc_id,)).fetchone()
-                if row is None:
-                    raise ValueError("the file catalog is incomplete")
+                if doc_id in emitted or (allowed is not None and doc_id not in allowed):
+                    continue
                 if spec.phrases:
-                    ranked.add(doc_id)
-                yield score, row
-        # Quoted literals such as "++" or infixes may have no indexed term.
-        # Scan the remaining passages only if ranked matches did not suffice.
+                    emitted.add(doc_id)
+                yield score, row(doc_id)
+            if allowed is not None and len(emitted) == len(allowed):
+                return
         if spec.phrases:
-            for doc_id, *row in db.execute(
-                    "SELECT id,path,line,end_line,digest FROM passages ORDER BY id"):
-                if doc_id not in ranked:
-                    yield 0., row
+            # Literal substrings can match without any word-level hits.
+            if allowed is not None:
+                for doc in sorted(allowed - emitted):
+                    yield 0., row(doc)
+            else:
+                for doc, *fields in db.execute(
+                        "SELECT id,path,line,end_line,digest FROM passages ORDER BY id"):
+                    if doc not in emitted:
+                        yield 0., fields
 
 
 def _headings(lines, before):
-    """ATX heading ancestry outside the cited range, from the same live file."""
     stack = {}
-    fence = None
-    for number, line in enumerate(lines[:before], 1):
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
-        if marker:
-            if fence is None:
-                fence = marker[1]
-            elif marker[1].startswith(fence) and not line[marker.end():].strip():
-                fence = None
-        if fence:
-            continue
-        match = re.match(r"^ {0,3}(#{1,6})[ \t]+(.+)", line)
-        if match:
-            depth = len(match[1])
-            stack = {k: v for k, v in stack.items() if k < depth}
-            stack[depth] = dict(line=number, text=match[2][:160])
+    for depth, number, title in headings(lines[:before]):
+        stack = {k: v for k, v in stack.items() if k < depth}
+        stack[depth] = dict(line=number, text=title[:160])
     return list(stack.values())
 
 
@@ -182,7 +200,7 @@ def _verified(idx, root, spec, limit, *, distinct):
             matches.append((score, path, first, lines, stamp))
             if len(matches) == limit:
                 break
-    if distinct and matches and not (spec.filtered or skipped or duplicates):
+    if distinct and matches and matches[0][0] and not (spec.filtered or skipped or duplicates):
         floor = .6 * matches[0][0] + (.2 * matches[6][0] if len(matches) == 7 else 0.)
         matches = [row for row in matches if row[0] >= floor]
     return matches, skipped
@@ -238,9 +256,9 @@ def context(idx, root, query, budget, *, path=None, ext=None, exclude=None):
     for _ in range(2):
         matches, skipped = _verified(idx, root, spec, 7, distinct=True)
         packet, changed = _pack(root, spec, matches, skipped, budget)
-        if not changed or len(matches) < 7:
+        if not changed:
             break
-        # A late write invalidated a full window. Backfill once, without
+        # A late write invalidated a source. Backfill once, without
         # looping indefinitely on files which are still changing.
     return packet
 
@@ -249,34 +267,70 @@ def _pack(root, spec, matches, skipped, budget):
     sources = []
     stamps = []
 
+    # Reserve space for up to three independent sources. Account for JSON
+    # syntax, the path and escaping rather than budgeting only raw text.
+    envelope = budget.count(_serialize([], skipped))
+    share = (budget.limit - envelope) // max(1, min(3, len(matches)))
+
     def fits(candidate):
+        if capped and budget.count(_serialize([candidate], skipped)) > share + envelope:
+            return False
         return budget.count(_serialize([*sources, candidate], skipped)) <= budget.limit
 
-    for _, name, first, lines, stamp in matches:
-        result = _fit(name, first, lines, spec, fits, allow_partial=not sources)
-        if result:
-            sources.append(result)
-            stamps.append(stamp)
+    def collect():
+        for _, name, first, lines, stamp in matches:
+            result = _fit(name, first, lines, spec, fits, allow_partial=capped or not sources)
+            if result:
+                sources.append(result)
+                stamps.append(stamp)
 
-    # Re-read after packing, so a change during tokenization cannot leak
-    # stale text. Add headings only with remaining space, never at the cost
-    # of a ranked passage. The skipped count also contributes to the cap.
+    capped = len(matches) > 1
+    collect()
+    if capped and len(sources) < 2:
+        # A single usable source (e.g. a long required phrase) gets the
+        # whole budget if no second citation could fit its share.
+        sources.clear()
+        stamps.clear()
+        capped = False
+        collect()
+
     valid = []
-    changed = False
+    live = {}
     for item, stamp in zip(sources, stamps):
         name = item["path"]
-        text = _still_current(root, name, stamp)
-        if text is None:
-            changed = True
+        if (name, stamp) not in live:
+            live[name, stamp] = _still_current(root, name, stamp)
+        if live[name, stamp] is None:
             skipped += 1
+        else:
+            valid.append((item, live[name, stamp]))
+
+    changed = len(valid) != len(sources)
+    sources = [item for item, _ in valid]
+    while sources and budget.count(_serialize(sources, skipped)) > budget.limit:
+        sources.pop()
+    # Only budget against survivors. Preserve the literal heading line as
+    # evidence as well as the short ancestry label when space permits.
+    for item, text in valid[:len(sources)]:
+        name = item["path"]
+        if not name.lower().endswith((".md", ".markdown")):
             continue
-        valid.append(item)
-        if name.lower().endswith((".md", ".markdown")):
-            headings = _headings(text.splitlines(), item["line"]-1)
-            if headings:
-                item["headings"] = headings
-                if budget.count(_serialize(sources, skipped)) > budget.limit:
-                    del item["headings"]
-    while valid and budget.count(_serialize(valid, skipped)) > budget.limit:
-        valid.pop()
-    return _serialize(valid, skipped), changed
+        lines = text.splitlines()
+        chain = _headings(lines, item["line"]-1)
+        if not chain:
+            continue
+        item["headings"] = chain
+        if budget.count(_serialize(sources, skipped)) > budget.limit:
+            del item["headings"]
+        for heading in reversed(chain):
+            line = heading["line"]
+            if len(sources) == 7 or any(
+                    s["path"] == name and s["line"] <= line <= s["end_line"] for s in sources):
+                continue
+            raw = lines[line-1]
+            if len(raw) > 512 or not spec.accepts_text(raw):
+                continue
+            extra = dict(path=name, line=line, end_line=line, text=raw)
+            if budget.count(_serialize([*sources, extra], skipped)) <= budget.limit:
+                sources.append(extra)
+    return _serialize(sources, skipped), changed

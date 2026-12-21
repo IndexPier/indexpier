@@ -33,8 +33,11 @@ indexpier status --snapshot "$work/notes-v1.sqlite"
 ```
 
 Run `indexpier index` again with the same two paths to refresh the editable index.
-It reads the files and updates changed, new and removed passages in one
-transaction. It does not watch the folder. A missing `--db` selects
+It updates passages, file metadata and search hints in one transaction.
+If device, inode, size, modification and status change times and ignore rules
+agree, a refresh can skip reading the original. Files modified within one
+second of the previous scan or later are read again. The CLI exits after
+indexing. MCP also watches files. A missing `--db` selects
 `.indexpier` in the current directory. A database belongs to one source root.
 
 The CLI stores analyzed terms and file locations as it scans. A refresh checks
@@ -117,14 +120,21 @@ indexpier mcp --auto-cache --root "$work/notes"
 - Verified search checks current ignore rules and compares each live passage
   with its saved SHA-256 digest. `skipped` counts changed or unavailable
   candidates. Files can still change after the last check.
+- Unquoted folder queries promote exact file names, then partial relative
+  paths (both case insensitive), then exact Markdown ATX titles in editable
+  catalogs and ranked text. A path match can have a zero text score. The
+  first query per reader and revision builds an in-memory list of paths.
 - Context returns up to seven distinct passages, expanding the candidate
   window from 7 to 32 to 128 for missing or duplicate results. Plain results
-  without drops retain the relative score cutoff. Filters can require the
-  entire ranking. Literal phrases can require a scan of remaining passages
-  (unranked matches get score zero). Search can take longer during these scans.
+  without drops or promotions retain the relative score cutoff. Filters can
+  require the entire ranking. When available, SQLite FTS5 intersects
+  three-character sequences before checking literal text. Short phrases or
+  older databases can require a scan. Refresh an older index to add the hints.
 - The budget includes citations and optional Markdown heading ancestry
   (`headings`, up to 160 characters per heading). A long passage may shrink
-  to matching lines or a fragment marked `"partial":true`. Lines start at 1.
+  to matching lines or a fragment marked `"partial":true`. Sources share the
+  budget, reserving room for up to three matches. A single match can use the
+  entire budget. A parent heading may also appear as a cited line. Lines start at 1.
 
 The default limit is 2,048 UTF-8 bytes for the compact JSON. Install the
 optional extra from `main` to select a token budget or serve MCP.
@@ -328,7 +338,16 @@ directory. Nested rules cannot restore a parent exclusion. The `skipped`
 counter covers candidate files with invalid UTF-8, NUL bytes or more than
 2 MiB. See <a href="../src/indexpier/_files.py">_files.py</a> for the extension list. Check the
 selected root and ignore rules before indexing. Keep the database out of
-shared folders and source control. There is no OCR, PDF reader or file watcher.
+shared folders and source control. Ignore files must be regular files.
+A change to one of them causes a check of its subtree.
+
+CSV, TSV, LOG, INI, CFG, SQL, Proto and GraphQL are read as plain text.
+Install `python -m pip install '.[docs]'` before indexing trusted PDF, XLSX
+or DOCX files. Missing parsers produce a warning and the file is skipped.
+The 2 MiB limit applies to both input and extracted text. Line numbers refer
+to the extracted text. Use the page, sheet and cell, or paragraph label
+to locate the original. No OCR, formula evaluation or Word table extraction.
+The optional parsers run in process. Exclude untrusted documents.
 
 **Development**
 

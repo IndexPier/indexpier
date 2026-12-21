@@ -93,14 +93,16 @@ class ContextTests(unittest.TestCase):
         self.assertIn("correct", source["text"])
         self.assertIn(source["text"], self.file.read_text())
 
-    def test_remaining_budget_does_not_turn_a_second_source_into_a_fragment(self):
+    def test_two_long_lines_share_budget_and_label_both_fragments(self):
         self.file.write_text("restore " + "a " * 690)
         (self.folder / "policy.md").write_text("restore " + "b " * 690)
         sync(self.notes, self.db)
         packet = json.loads(self.raw("restore"))
-        source, = packet["sources"]
-        self.assertNotIn("partial", source)
-        self.assertEqual(source["text"], (self.notes / source["path"]).read_text())
+        self.assertEqual(len(packet["sources"]), 2)
+        for source in packet["sources"]:
+            self.assertTrue(source["partial"])
+            self.assertIn("restore", source["text"])
+            self.assertIn(source["text"], (self.notes / source["path"]).read_text())
         self.assertEqual(packet["skipped"], 0)
 
     def test_cli_stream_and_root_required(self):

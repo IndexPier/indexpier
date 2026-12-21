@@ -2,6 +2,7 @@
 # Build outside the editable install so that normal tests still use -O3.
 set -euo pipefail
 stage=$(mktemp -d)
+trap 'unset LD_PRELOAD; rm -rf -- "$stage"' EXIT
 cp -R src/indexpier "$stage/"
 suffix=$(python -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
 include=$(python -c 'import sysconfig; print(sysconfig.get_path("include"))')

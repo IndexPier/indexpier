@@ -12,9 +12,15 @@ from ._files import _walk, sync, sync_paths
 
 def _inventory(root, database):
     files = {}
-    for name, path in _walk(root, root, database):
+    rules = {}
+    for name, path in _walk(root, root, database, fingerprints=rules):
         info = path.lstat()
         files[name] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    # A rule can change without changing the visible set of files. Notify
+    # the writer once per affected directory, even for same-size rewrites.
+    for folder, digest in rules.items():
+        if digest != rules.get(folder.parent, b""):
+            files[(folder / ".gitignore").relative_to(root).as_posix()] = digest
     return files
 
 
@@ -24,7 +30,7 @@ def _poll(root, database, known, stop, interval, reconcile):
         try:
             current = _inventory(root, database)
             if known is None or monotonic() >= deadline:
-                sync(root, database)
+                sync(root, database, verify=True)
                 deadline = monotonic() + reconcile
             elif current != known:
                 # Coalesce bursts and include both sides of a rename. Bound
