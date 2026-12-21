@@ -33,8 +33,11 @@ indexpier status --snapshot "$work/notes-v1.sqlite"
 ```
 
 Run `indexpier index` again with the same two paths to refresh the editable index.
-It reads the files and updates changed, new and removed passages in one
-transaction. It does not watch the folder. A missing `--db` selects
+It updates passages, file metadata and search hints in one transaction.
+If device, inode, size, modification and status change times and ignore rules
+agree, a refresh can skip reading the original. Files modified within one
+second of the previous scan or later are read again. The CLI exits after
+indexing. MCP also watches files. A missing `--db` selects
 `.indexpier` in the current directory. A database belongs to one source root.
 
 The CLI stores analyzed terms and file locations as it scans. A refresh checks
@@ -93,13 +96,45 @@ printf 'redis\n서울\n' | indexpier context --db "$work/db" --root "$work/notes
 {"sources":[{"path":"log.md","line":1,"end_line":1,"text":"Redis replica lag dropped after recovery."}],"skipped":0}
 ```
 
-IndexPier ranks up to seven passages and filters low scores relative to
-the first and seventh scores. It checks current ignore rules and reads
-each candidate again. A passage must match its indexed SHA-256 digest.
-`skipped` counts changed or unavailable candidates. Run `indexpier index`
-again after edits. A repeated passage counts once. The tool prefers
-complete passages, then matching lines. A lone line that exceeds the budget
-can return a fragment with `"partial":true`. The line numbers start at one.
+Use `--auto-cache` to refresh an index outside the project on startup.
+The cache lives in `$XDG_CACHE_HOME/indexpier` (default `~/.cache/indexpier`),
+in a private directory per resolved source root. Choose a specific `--db`
+instead if your cache would be inside the source tree. Without either flag
+the default is still `.indexpier`. Refresh an explicit index with
+`indexpier index` after edits.
+
+```sh
+indexpier context --auto-cache --root "$work/notes" --ext md 'redis -draft'
+indexpier search --db "$work/db" --root "$work/notes" '"Redis replica"'
+indexpier mcp --auto-cache --root "$work/notes"
+```
+
+- `--path` accepts a relative file, directory prefix or glob (`*` can span
+  directories). `--ext` matches a case-insensitive suffix. Inline forms
+  include `path:docs` and `ext:md`.
+- Double quotes require an exact, case-sensitive substring in one 32-line
+  passage. `-draft` or `--exclude draft` excludes the whole word in any case.
+  Multiple constraints all apply. Unquoted words contribute to ranking.
+  For these text checks, supply `--root`. Plain `search` without a root
+  only shows saved previews and can filter by path and extension.
+- Verified search checks current ignore rules and compares each live passage
+  with its saved SHA-256 digest. `skipped` counts changed or unavailable
+  candidates. Files can still change after the last check.
+- Unquoted folder queries promote exact file names, then partial relative
+  paths (both case insensitive), then exact Markdown ATX titles in editable
+  catalogs and ranked text. A path match can have a zero text score. The
+  first query per reader and revision builds an in-memory list of paths.
+- Context returns up to seven distinct passages, expanding the candidate
+  window from 7 to 32 to 128 for missing or duplicate results. Plain results
+  without drops or promotions retain the relative score cutoff. Filters can
+  require the entire ranking. When available, SQLite FTS5 intersects
+  three-character sequences before checking literal text. Short phrases or
+  older databases can require a scan. Refresh an older index to add the hints.
+- The budget includes citations and optional Markdown heading ancestry
+  (`headings`, up to 160 characters per heading). A long passage may shrink
+  to matching lines or a fragment marked `"partial":true`. Sources share the
+  budget, reserving room for up to three matches. A single match can use the
+  entire budget. A parent heading may also appear as a cited line. Lines start at 1.
 
 The default limit is 2,048 UTF-8 bytes for the compact JSON. Install the
 optional extra from `main` to select a token budget or serve MCP.
@@ -135,8 +170,18 @@ output. No dashboard process is required.
 ```
 
 Call `search_index` with `{"query":"backup"}`. This is the only tool.
-It takes a query of 1 to 256 characters. It returns the same compact JSON
-as `indexpier context`. The client cannot choose a path or edit a file.
+Send 1 to 256 characters in `query`. Optional string arguments are
+`path`, `ext` and `exclude` (space-separated words). The client can narrow
+results within the configured root. It cannot change that root or edit
+source files. The result has the same JSON format as `indexpier context`.
+
+For a real folder the server updates the index at startup, polls file
+metadata every 250 ms, batches changes for another 250 ms and reconciles
+the full tree every minute. A new match can take time to appear. Use
+`--no-watch` with an existing `--db` for manual updates. Each reader thread
+owns its SQLite connection and native index. The first verified query after
+a commit reloads that reader's postings in the same transaction as the
+catalog. This costs memory per reader and can delay a concurrent write.
 
 To use a folder, replace `"--demo"` with
 `"--db", "/absolute/path/to/db", "--root", "/absolute/path/to/notes"`.
@@ -293,7 +338,16 @@ directory. Nested rules cannot restore a parent exclusion. The `skipped`
 counter covers candidate files with invalid UTF-8, NUL bytes or more than
 2 MiB. See <a href="../src/indexpier/_files.py">_files.py</a> for the extension list. Check the
 selected root and ignore rules before indexing. Keep the database out of
-shared folders and source control. There is no OCR, PDF reader or file watcher.
+shared folders and source control. Ignore files must be regular files.
+A change to one of them causes a check of its subtree.
+
+CSV, TSV, LOG, INI, CFG, SQL, Proto and GraphQL are read as plain text.
+Install `python -m pip install '.[docs]'` before indexing trusted PDF, XLSX
+or DOCX files. Missing parsers produce a warning and the file is skipped.
+The 2 MiB limit applies to both input and extracted text. Line numbers refer
+to the extracted text. Use the page, sheet and cell, or paragraph label
+to locate the original. No OCR, formula evaluation or Word table extraction.
+The optional parsers run in process. Exclude untrusted documents.
 
 **Development**
 

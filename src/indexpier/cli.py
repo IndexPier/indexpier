@@ -6,7 +6,8 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from ._files import export, lookup, reader, status, sync
+from ._analysis import FileQuery
+from ._files import cache_path, export, lookup, reader, status, sync
 from ._snapshot import FORMATS
 
 
@@ -63,6 +64,13 @@ def main(argv=None):
     evidence.add_argument("query", nargs="?")
     evidence.add_argument("--stdin", action="store_true", help="read one query per line")
     mcp = commands.add_parser("mcp", help="serve a read-only search tool on stdio (install [ai])")
+    mcp.add_argument("--no-watch", action="store_true", help="disable automatic folder updates")
+    for command in (search, evidence):
+        command.add_argument("--path", help="relative file, directory or glob")
+        command.add_argument("--ext", help="file extension such as md")
+        command.add_argument("--exclude", help="space-separated words to exclude")
+    for command in (search, info, freeze):
+        command.add_argument("--root", type=Path, help="source folder for cache or verified search")
     for command in (evidence, mcp):
         command.add_argument("--db", type=Path, help="folder index (default .indexpier)")
         command.add_argument("--demo", action="store_true", help="use only temporary sample notes")
@@ -77,11 +85,21 @@ def main(argv=None):
         command.add_argument("--root", type=Path, help="allow excerpts from this indexed folder")
         command.add_argument("--tokens", type=int, help="o200k_base limit (install [ai], first load "
                              "downloads the vocabulary). Default: 2048 UTF-8 bytes")
+    for command in (build, info, freeze, search, evidence, mcp, dashboard):
+        command.add_argument("--auto-cache", action="store_true",
+                             help="use a private per-root XDG cache instead of .indexpier")
     args = parser.parse_args(argv)
     snapshot = getattr(args, "snapshot", None)
     if args.db is not None and snapshot is not None:
         parser.error("choose either --db or --snapshot")
     database = args.db or Path(".indexpier")
+    root = args.folder if args.command == "index" else args.root
+    if args.auto_cache and (args.db or snapshot or not root or getattr(args, "demo", False)):
+        parser.error("--auto-cache requires a folder and cannot use --db, --demo or --snapshot")
+    if args.command in ("status", "freeze") and root and not args.auto_cache:
+        parser.error("--root requires --auto-cache for this command")
+    if snapshot and root and args.command == "search":
+        parser.error("verified search requires an editable index")
     if args.command in ("context", "mcp", "dashboard"):
         if args.demo and (args.root is not None or args.db is not None):
             parser.error("--demo cannot use --root or --db")
@@ -95,6 +113,11 @@ def main(argv=None):
         if args.command == "search" and args.limit < 1:
             parser.error("--limit must be positive")
     try:
+        if args.auto_cache:
+            database = cache_path(root)
+            if args.command in ("search", "context", "dashboard") or (
+                    args.command == "mcp" and args.no_watch):
+                sync(root, database)
         if args.command in ("context", "mcp"):
             from ._agent import run
 
@@ -110,15 +133,31 @@ def main(argv=None):
             _print(sync(args.folder, database), args.json)
             return 0
         with reader(database, snapshot=snapshot, metadata_only=args.command == "status") as idx:
+            def find(query):
+                if not root and not (args.path or args.ext or args.exclude or '"' in query
+                                     or any(t != "-" and t.startswith(("path:", "ext:", "-"))
+                                            for t in query.split())):
+                    return lookup(idx, query, args.limit)
+                spec = FileQuery(query, path=args.path, ext=args.ext, exclude=args.exclude)
+                if root is None:
+                    if spec.phrases or spec.excluded:
+                        raise ValueError("supply --root for phrase and exclusion checks")
+                    result = lookup(idx, spec.text, len(idx))
+                    result["hits"] = [h for h in result["hits"]
+                                      if spec.accepts_path(h["path"])][:args.limit]
+                    return result
+                from ._context import verified_lookup
+                return verified_lookup(idx, root, spec, args.limit)
+
             if args.command == "freeze":
                 _print(export(idx, args.destination, format=args.format), args.json)
             elif args.command == "status":
                 _print(status(idx), args.json)
             elif args.stdin:
                 for line in sys.stdin:
-                    _print(lookup(idx, line.rstrip("\r\n"), args.limit), True)
+                    _print(find(line.rstrip("\r\n")), True)
             else:
-                _print(lookup(idx, args.query, args.limit), args.json)
+                _print(find(args.query), args.json)
     except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
         print(f"indexpier: {_display(exc)}", file=sys.stderr)
         return 1

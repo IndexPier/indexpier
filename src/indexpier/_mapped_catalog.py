@@ -64,6 +64,16 @@ class Catalog:
             if pos:
                 yield self._record(pos)[0]
 
+    def path_rows(self):
+        first = {}
+        for doc in range(self.slots):
+            pos, = OFFSET.unpack_from(self.data, self.directory + doc * OFFSET.size)
+            if pos:
+                path, line, *_ = self._record(pos)
+                if path not in first or line < first[path][0]:
+                    first[path] = (line, doc)
+        return ((first[path][1], path) for path in sorted(first))
+
     def _record(self, pos):
         if pos < self.start or pos + PASSAGE.size > len(self.data):
             raise ValueError("the file catalog is incomplete")

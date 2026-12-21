@@ -22,6 +22,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+docs = ["pypdf>=5,<7", "openpyxl>=3.1,<4", "python-docx>=1.1,<2", "defusedxml>=0.7,<1"]
 ai = ["mcp>=1.26,<2", "tiktoken>=0.8,<1"]
 
 [project.urls]

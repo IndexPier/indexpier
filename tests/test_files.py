@@ -311,9 +311,17 @@ class FolderTests(unittest.TestCase):
         b.write_text("unchanged")
         sync(self.folder, self.db)
         a.write_text("replacement")
-        with patch("indexpier._files._read", side_effect=["replacement", PermissionError()]):
+
+        from indexpier._files import _read
+
+        def fail_second(*args, **kwargs):
+            if args[-1] == "b.md":
+                raise PermissionError
+            return _read(*args, **kwargs)
+
+        with patch("indexpier._files._read", side_effect=fail_second):
             with self.assertRaises(PermissionError):
-                sync(self.folder, self.db)
+                sync(self.folder, self.db, verify=True)
         with reader(self.db) as idx:
             self.assertEqual(status(idx)["revision"], 1)
             self.assertEqual(lookup(idx, "original", 1)["hits"][0]["preview"], "original")

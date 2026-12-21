@@ -55,3 +55,76 @@ class Analyzer:
                 if start < len(word):
                     result.append("w"+stem(word[start:]))
         return result
+
+
+class FileQuery:
+    """Positive terms rank by relevance. All explicit constraints must hold."""
+
+    def __init__(self, query, *, path=None, ext=None, exclude=None):
+        if not isinstance(query, str) or not query.strip() or len(query) > 256 or "\0" in query:
+            raise ValueError("supply a query of 1 to 256 characters")
+        query.encode()
+        self.paths = []
+        self.extensions = []
+        self.phrases = []
+        self.excluded = set()
+        positive = []
+        for name, option in (("path", path), ("ext", ext), ("exclude", exclude)):
+            if option is not None:
+                if (not isinstance(option, str) or not option.strip()
+                        or len(option) > 256 or "\0" in option):
+                    raise ValueError(f"invalid {name} filter")
+                option.encode()
+        # Parse only complete quoted phrases. Never evaluate user regexes or
+        # turn a path pattern into a filesystem path.
+        for token in re.findall(r'"[^"]*"|[^"\s]+|"', query):
+            if token.startswith('"'):
+                phrase = token[1:-1]
+                if not phrase.strip():
+                    raise ValueError("expected a nonempty, closed phrase")
+                self.phrases.append(phrase)
+                positive.append(phrase)
+            elif token.startswith("path:"):
+                self.paths.append(token[5:])
+            elif token.startswith("ext:"):
+                self.extensions.append(token[4:])
+            elif token.startswith("-") and len(token) > 1:
+                self._exclude(token[1:])
+            else:
+                positive.append(token)
+        if path:
+            self.paths.append(path)
+        if ext:
+            self.extensions.append(ext)
+        if exclude:
+            self._exclude(exclude)
+        self.paths = [p.removeprefix("./") for p in self.paths]
+        self.extensions = [item.lstrip(".").casefold() for item in self.extensions]
+        if any(not p or p.startswith("/") or ".." in p.split("/") for p in self.paths):
+            raise ValueError("expected a relative path or glob")
+        if any(not e or "/" in e for e in self.extensions):
+            raise ValueError("expected a file extension")
+        self.text = " ".join(positive)
+        if not self.text:
+            raise ValueError("include a positive term or quoted phrase")
+
+    def _exclude(self, text):
+        terms = words(text)
+        if not terms:
+            raise ValueError("expected at least one word to exclude")
+        self.excluded.update(terms)
+
+    @property
+    def filtered(self):
+        return bool(self.paths or self.extensions or self.phrases or self.excluded)
+
+    def accepts_path(self, name):
+        from fnmatch import fnmatchcase
+
+        return (all(name.casefold().endswith("." + e) for e in self.extensions)
+                and all(name.startswith(p.rstrip("/") + "/") or fnmatchcase(name, p)
+                        for p in self.paths))
+
+    def accepts_text(self, text):
+        return (all(phrase in text for phrase in self.phrases)
+                and (not self.excluded or self.excluded.isdisjoint(words(text))))
