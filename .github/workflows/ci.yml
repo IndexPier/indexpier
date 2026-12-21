@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04, macos-15]
     env:
       PYTHONHASHSEED: "20261219"
       TIKTOKEN_CACHE_DIR: ${{ github.workspace }}/build/tokens
