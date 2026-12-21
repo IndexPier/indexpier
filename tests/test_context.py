@@ -131,21 +131,36 @@ class ContextTests(unittest.TestCase):
         from mcp.client.stdio import stdio_client
 
         async def scenario():
-            params = StdioServerParameters(command=sys.executable, args=[
+            env = {name: os.environ[name] for name in (
+                "PYTHONPATH", "PYTHONMALLOC", "ASAN_OPTIONS", "UBSAN_OPTIONS", "LD_PRELOAD"
+            ) if name in os.environ}
+            params = StdioServerParameters(command=sys.executable, env=env, args=[
                 "-m", "indexpier", "mcp", "--db", str(self.db), "--root", str(self.notes)])
             async with stdio_client(params) as streams, ClientSession(*streams) as client:
                 await client.initialize()
                 tool, = (await client.list_tools()).tools
                 self.assertEqual(tool.name, "search_index")
-                self.assertEqual(set(tool.inputSchema["properties"]), {"query"})
+                self.assertEqual(set(tool.inputSchema["properties"]), {"query", "path", "ext", "exclude"})
                 self.assertTrue(tool.annotations.readOnlyHint)
                 result = await client.call_tool(tool.name, {"query": "backups"})
                 self.assertFalse(result.isError)
                 self.assertEqual(result.content[0].text, self.raw())
                 self.file.write_text("Sydney weather")
-                sync(self.notes, self.db)
-                result = await client.call_tool(tool.name, {"query": "weather"})
-                self.assertEqual(result.content[0].text, self.raw("weather"))
-                self.assertIn("Sydney", result.content[0].text)
+                async def ask(word, **options):
+                    reply = await client.call_tool(tool.name, {"query": word, **options})
+                    self.assertFalse(reply.isError)
+                    return json.loads(reply.content[0].text)["sources"]
+
+                self.assertFalse(await ask("backups"))
+                while not await ask("weather", path="guides", ext="md"):
+                    await asyncio.sleep(.05)
+                self.assertFalse(await ask("weather", exclude="Sydney"))
+                moved = self.notes / "moved.md"
+                self.file.rename(moved)
+                self.assertFalse(await ask("weather", path="guides"))
+                while not await ask('"Sydney weather"', path="moved.md"):
+                    await asyncio.sleep(.05)
+                moved.unlink()
+                self.assertFalse(await ask("weather"))
 
         asyncio.run(asyncio.wait_for(scenario(), timeout=25))

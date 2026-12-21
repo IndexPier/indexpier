@@ -1,6 +1,8 @@
 """Local file snapshots for the command line. Keep path data and postings atomic."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import errno
+from hashlib import sha256
 from itertools import groupby
 import os
 from pathlib import Path
@@ -32,16 +34,55 @@ def _read(path, *, directory=None):
     # Fail the scan on I/O errors. Otherwise a temporary read failure could
     # make an indexed file look like a deletion.
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-    with os.fdopen(fd, "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        data = stream.read(MAX_BYTES + 1)
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(MAX_BYTES + 1)
+    finally:
+        os.close(fd)
     if len(data) > MAX_BYTES or b"\x00" in data:
         return None
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
+
+
+def _allowed(directory, todo):
+    # Check current ignore files too. A newly excluded file can still be
+    # present in a stale index. Never follow an ignore-file symlink.
+    from pathspec import GitIgnoreSpec
+
+    for filename in (".indexpierignore", ".gitignore"):
+        try:
+            rules = _read(filename, directory=directory)
+        except FileNotFoundError:
+            continue
+        if rules is None:
+            return False
+        spec = GitIgnoreSpec.from_lines(rules.splitlines())
+        for i in range(1, len(todo)+1):
+            prefix = "/".join(todo[:i]) + ("/" if i < len(todo) else "")
+            if spec.match_file(prefix):
+                return False
+    return True
+
+
+def _source(root, path):
+    parts = path.split("/")
+    if (any(not p or p.startswith(".") or "\0" in p for p in parts)
+            or SKIP_DIRS.intersection(parts[:-1]) or Path(path).suffix.lower() not in EXTENSIONS):
+        return None
+    with ExitStack() as stack:
+        directory = None
+        for i, name in enumerate([root, *parts[:-1]]):
+            directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                dir_fd=directory)
+            stack.callback(os.close, directory)
+            if not _allowed(directory, parts[i:]):
+                return None
+        return _read(parts[-1], directory=directory)
 
 
 def _walk(root, folder, database, rules=()):
@@ -71,11 +112,18 @@ def _walk(root, folder, database, rules=()):
             yield path.relative_to(root).as_posix(), path
 
 
-def _passages(root, database, stats):
-    from hashlib import sha256
-
-    for name, path in _walk(root, root, database):
-        text = _read(path)
+def _passages(root, database, stats, paths=None):
+    names = (name for name, _ in _walk(root, root, database)) if paths is None else sorted(paths)
+    for name in names:
+        if database in (root / name).parents:
+            continue
+        try:
+            text = _source(root, name)
+        except OSError as exc:
+            # Only a confirmed removal or a newly unsafe path is a deletion.
+            if paths is None or exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                raise
+            continue
         if text is None:
             stats["skipped"] += 1
             continue
@@ -102,7 +150,7 @@ def _index(database):
 
 
 @contextmanager
-def _catalog(idx):
+def _catalog(idx, *, refresh=False):
     """Read catalog rows only when they match the revision loaded in RAM."""
     db = idx._db
     if isinstance(idx, Snapshot):
@@ -111,8 +159,13 @@ def _catalog(idx):
         return
     db.execute("BEGIN")
     try:
-        if idx._metadata() != (idx.codec, idx._version, idx.slots):
-            raise RuntimeError("the index changed during this command, retry")
+        metadata = idx._metadata()
+        if metadata != (idx.codec, idx._version, idx.slots):
+            if not refresh:
+                raise RuntimeError("the index changed during this command, retry")
+            # A separate open/retry can race the next commit indefinitely.
+            # Load native runs and path rows from one SQLite snapshot.
+            idx._refresh(metadata)
         yield db
     finally:
         db.rollback()
@@ -149,8 +202,8 @@ def _live_ids(idx):
     return live
 
 
-def _sync(idx, root, passages):
-    # No searches run in this process. Stage only modified runs in SQLite and
+def _sync(idx, root, passages, paths=None):
+    # This writer never shares its handle with a reader. Stage changes and
     # release the metadata for each file as soon as the next file starts.
     idx._connect(False)
     with idx._db as db:
@@ -159,8 +212,17 @@ def _sync(idx, root, passages):
         idx.codec, idx._version, idx.slots = idx._metadata()
         if db.execute("SELECT root FROM source").fetchall() != [(str(root),)]:
             raise ValueError("this index belongs to another folder, use a different --db")
-        unseen = _live_ids(idx)
-        total = unseen.count(1)
+        if paths is None:
+            unseen = _live_ids(idx)
+            total = unseen.count(1)
+        else:
+            # Never infer removal outside the explicitly supplied file set.
+            # Avoid decompressing unrelated blocks on a path notification.
+            total, = db.execute("SELECT count(*) FROM passages").fetchone()
+            unseen = {i for name in paths for i, in db.execute(
+                "SELECT id FROM passages WHERE path=?", (name,))}
+            if any(i < 0 or i >= idx.slots for i in unseen):
+                raise ValueError("invalid catalog ID")
         db.execute("CREATE TEMP TABLE edits(id INTEGER PRIMARY KEY, encoded BLOB NOT NULL)")
         added = updated = 0
         active = None
@@ -175,7 +237,10 @@ def _sync(idx, root, passages):
                 added += 1
             else:
                 doc_id, digest = old
-                unseen[doc_id] = 0
+                if paths is None:
+                    unseen[doc_id] = 0
+                else:
+                    unseen.remove(doc_id)
                 if digest == meta.digest:
                     continue
                 updated += 1
@@ -183,10 +248,10 @@ def _sync(idx, root, passages):
             db.execute("INSERT INTO passages VALUES(?,?,?,?,?,?)", (doc_id, *meta))
             db.execute("INSERT INTO edits VALUES(?,?)", (doc_id, idx._encode(body)))
 
-        removed = unseen.count(1)
+        removed = unseen.count(1) if paths is None else len(unseen)
         if removed:
-            db.executemany("INSERT INTO edits VALUES(?,?)",
-                           ((i, REMOVED) for i, stale in enumerate(unseen) if stale))
+            missing = (i for i, stale in enumerate(unseen) if stale) if paths is None else unseen
+            db.executemany("INSERT INTO edits VALUES(?,?)", ((i, REMOVED) for i in missing))
             db.execute("DELETE FROM passages WHERE id IN (SELECT id FROM edits WHERE encoded=?)",
                        (REMOVED,))
         if added or updated or removed:
@@ -197,7 +262,51 @@ def _sync(idx, root, passages):
     return dict(added=added, updated=updated, removed=removed)
 
 
+def cache_path(folder):
+    """Choose a private, per-canonical-root cache outside the project."""
+    root = Path(folder).resolve(strict=True)
+    home = Path(os.environ.get("XDG_CACHE_HOME", ""))
+    if not home.is_absolute():
+        home = Path.home() / ".cache"
+    base = home.resolve() / "indexpier"
+    if base == root or root in base.parents or base.is_symlink():
+        raise ValueError("choose --db outside the source tree")
+    database = base / sha256(os.fsencode(root)).hexdigest()
+    for directory in (base, database):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("cache directories must be private and owned by the current user")
+    return database
+
+
+def sync_paths(folder, database, paths):
+    """Refresh relative file names. Supply both names of a rename.
+
+    Pass None for a lost event stream. Ignore-file changes affect descendants
+    and require reconciliation of the full folder.
+    """
+    if paths is None:
+        return sync(folder, database)
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    names = set()
+    for item in paths:
+        name = os.fspath(item)
+        if not isinstance(name, str) or "\0" in name or any(
+                part in ("", ".", "..") for part in name.split("/")):
+            raise ValueError("expected a relative file path")
+        names.add(name)
+    if any(Path(n).name in (".gitignore", ".indexpierignore") for n in names):
+        return sync(folder, database)
+    return _update(folder, database, names)
+
+
 def sync(folder, database):
+    return _update(folder, database, None)
+
+
+def _update(folder, database, paths):
     root = Path(folder).resolve(strict=True)
     if not root.is_dir():
         raise ValueError("index requires a directory")
@@ -206,11 +315,10 @@ def sync(folder, database):
         raise ValueError("choose a separate directory for --db")
     stats = dict(files=0, skipped=0)
     with _index(database) as idx:
-        passages = _passages(root, database, stats)
         if idx.path.exists() and idx.path.stat().st_size:
-            changes = _sync(idx, root, passages)
+            changes = _sync(idx, root, _passages(root, database, stats, paths), paths)
         else:
-            changes = _new(idx, root, passages, "zlib")
+            changes = _new(idx, root, _passages(root, database, stats), "zlib")
         return dict(**stats, **changes, passages=len(idx), bytes=idx.index_bytes)
 
 

@@ -211,6 +211,18 @@ class Index:
             self.n += self._native.load_block(self._index, raw, count)
         self._native.finish(self._index)
 
+    def _refresh(self, metadata):
+        """Rebuild this thread's reader under the catalog's read transaction."""
+        previous = self._index, self.codec, self._version, self.slots, self.n
+        try:
+            self.codec, self._version, self.slots = metadata
+            _check_codec(self.codec)
+            self._index = self._native.create()
+            self._restore()
+        except BaseException:
+            self._index, self.codec, self._version, self.slots, self.n = previous
+            raise
+
     def open(self) -> None:
         """Restore the inverted lists from committed runs, without the original texts."""
         try:
@@ -453,6 +465,18 @@ class Index:
             raise RuntimeError("use one live index instance per thread")
         runs = self.analyzer.runs(query)
         return [Hit(i, score) for i, score in self._native.rank(self._index, runs, min(limit, self.n))]
+
+    def _rank_batches(self, query, *, exhaustive):
+        """Yield disjoint windows of a stable ranking on this reader."""
+        offset = 0
+        for limit in (7, 32, 128, self.n):
+            if limit <= offset:
+                continue
+            hits = self.search(query, limit)
+            yield hits[offset:]
+            if len(hits) < limit or len(hits) >= self.n or (limit == 128 and not exhaustive):
+                break
+            offset = limit
 
     def close(self) -> None:
         if self._db is not None:
